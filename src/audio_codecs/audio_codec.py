@@ -323,6 +323,15 @@ class AudioCodec:
                 enable_preprocess=bool(
                     config.get_config("AEC_OPTIONS.ENABLE_PREPROCESS", True)
                 ),
+                enable_agc=bool(
+                    config.get_config("AEC_OPTIONS.ENABLE_AGC", True)
+                ),
+                agc_initial_gain_db=float(
+                    config.get_config("AEC_OPTIONS.AGC_INITIAL_GAIN_DB", 6)
+                ),
+                agc_max_gain_db=float(
+                    config.get_config("AEC_OPTIONS.AGC_MAX_GAIN_DB", 18)
+                ),
             )
         except Exception as e:
             logger.warning(f"创建 AEC 引擎失败，已旁路: {e}", exc_info=True)

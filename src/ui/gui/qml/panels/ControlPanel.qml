@@ -22,13 +22,13 @@ Rectangle {
             XTextField {
                 id: inputField
                 Layout.fillWidth: true
-                placeholderText: "输入文本消息..."
+                placeholderText: "Type a message..."
 
                 Keys.onReturnPressed: sendText()
             }
 
             XButton {
-                text: "发送"
+                text: "Send"
                 onClicked: sendText()
             }
         }
@@ -41,7 +41,7 @@ Rectangle {
             // 手动/自动模式切换
             XButton {
                 Layout.fillWidth: true
-                text: mainModel.autoMode ? "切换到手动" : "切换到自动"
+                text: mainModel.autoMode ? "Use push to talk" : "Use continuous mode"
                 variant: "secondary"
                 onClicked: eventBridge.onAutoToggle()
             }
@@ -55,10 +55,17 @@ Rectangle {
                 onReleased: eventBridge.onButtonRelease()
             }
 
+            XButton {
+                Layout.fillWidth: true
+                text: mainModel.buttonText
+                visible: mainModel.autoMode
+                onClicked: eventBridge.onAutoStart()
+            }
+
             // 中断按钮
             XButton {
                 Layout.preferredWidth: 80
-                text: "中断"
+                text: "Interrupt"
                 variant: "secondary"
                 onClicked: eventBridge.onAbort()
             }

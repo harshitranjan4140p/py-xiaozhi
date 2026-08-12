@@ -7,7 +7,6 @@ from collections.abc import Callable
 from src.logging import get_logger
 from src.mcp.tooling import McpTool, Property, PropertyList, PropertyType
 
-from .killer import kill_application as _kill_application
 from .killer import list_running_applications as _list_running_applications
 from .launcher import launch_application as _launch_application
 from .scanner import scan_installed_applications as _scan_installed_applications
@@ -23,9 +22,6 @@ def register_app_tools(add_tool: Callable[[McpTool], None]) -> None:
 
     async def scan_installed(args):
         return await _scan_installed_applications(args)
-
-    async def kill_application(args):
-        return await _kill_application(args)
 
     async def list_running(args):
         return await _list_running_applications(args)
@@ -76,31 +72,6 @@ def register_app_tools(add_tool: Callable[[McpTool], None]) -> None:
                 [Property("force_refresh", PropertyType.BOOLEAN, default_value=False)]
             ),
             scan_installed,
-        ),
-        McpTool(
-            "self.application.kill",
-            (
-                "Close or terminate running applications by name. This tool can gracefully close applications or "
-                "force-kill them if needed. It automatically finds running processes matching the application name "
-                "and terminates them.\n"
-                "Use this tool when:\n"
-                "1. User asks to close, quit, or exit an application\n"
-                "2. User wants to stop or terminate a running program\n"
-                "3. Application is unresponsive and needs to be force-closed\n"
-                "4. User says 'close QQ', 'quit Chrome', 'stop music player', etc.\n\n"
-                "Parameters:\n"
-                "- app_name: Name of the application to close (e.g., 'QQ', 'Chrome', 'Calculator')\n"
-                "- force: Set to true for force-kill unresponsive applications (default: false)\n\n"
-                "The tool will find all running processes matching the application name and attempt to close them "
-                "gracefully. If force=true, it will use system kill commands to immediately terminate the processes."
-            ),
-            PropertyList(
-                [
-                    Property("app_name", PropertyType.STRING),
-                    Property("force", PropertyType.BOOLEAN, default_value=False),
-                ]
-            ),
-            kill_application,
         ),
         McpTool(
             "self.application.list_running",

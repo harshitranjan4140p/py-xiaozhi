@@ -22,9 +22,12 @@ class McpServer:
     """
 
     def __init__(self):
+        from src.mcp.tools.time_tools import TimerService
+
         self.tools: list[McpTool] = []
         self._send_callback: Callable | None = None
         self._camera = None
+        self._timer_service = TimerService()
         # 外挂插件 tool_name -> plugin_id
         self._plugin_tool_owner: dict[str, str] = {}
 
@@ -45,6 +48,7 @@ class McpServer:
         """容器关闭时解绑运行时依赖，保留工具列表便于同进程再启动."""
         self._send_callback = None
         self._camera = None
+        self._timer_service.shutdown()
 
     def add_tool(
         self, tool: McpTool | tuple[str, str, PropertyList, Callable]
@@ -124,18 +128,29 @@ class McpServer:
         original_tools = self.tools.copy()
         self.tools.clear()
 
+        from src.mcp.tools.app import register_app_tools
+        from src.mcp.tools.gmail import register_gmail_tools
+        from src.mcp.tools.pc_access import register_pc_tools
+        from src.mcp.tools.time_tools import register_time_tools
+        from src.mcp.tools.volume import register_volume_tools
+        from src.mcp.tools.weather import register_weather_tools
+        from src.mcp.tools.web_access import register_web_tools
+
+        # Keep the core awareness tools at the front of the list.  Some remote
+        # MCP implementations are imperfect about following pagination, and
+        # these small, high-value tools should always be advertised first.
+        register_time_tools(self.add_tool, self._timer_service)
+        register_web_tools(self.add_tool)
+        register_weather_tools(self.add_tool)
+        register_pc_tools(self.add_tool)
+        register_gmail_tools(self.add_tool)
+        register_volume_tools(self.add_tool, volume_controller)
+        register_app_tools(self.add_tool)
+
         if music_player is not None:
             from src.mcp.tools.music import register_music_tools
 
             register_music_tools(self.add_tool, music_player)
-
-        from src.mcp.tools.app import register_app_tools
-        from src.mcp.tools.volume import register_volume_tools
-        from src.mcp.tools.weather import register_weather_tools
-
-        register_volume_tools(self.add_tool, volume_controller)
-        register_app_tools(self.add_tool)
-        register_weather_tools(self.add_tool)
 
         # 外挂：用户目录插件包（自带 lib/），失败隔离
         try:
@@ -343,7 +358,15 @@ class McpServer:
         # 异步调用工具
         try:
             result = await tool.call(arguments)
-            logger.info(f"[MCP] 工具 {tool_name} 执行成功，结果: {result}")
+            if tool.sensitive_result:
+                logger.info(
+                    "[MCP] Sensitive tool %s completed; result omitted from log "
+                    "(%d characters)",
+                    tool_name,
+                    len(result),
+                )
+            else:
+                logger.info(f"[MCP] 工具 {tool_name} 执行成功，结果: {result}")
             await self._reply_result(request_id, json.loads(result))
         except Exception as e:
             logger.error(

@@ -42,7 +42,10 @@ class WakeWordDetector:
         self._stopping = False  # 标记是否正在停止
 
         self._sample_rate = AudioConfig.INPUT_SAMPLE_RATE
-        self._num_threads = 4
+        # The wake-word model is tiny and runs continuously. More ONNX worker
+        # threads increase contention and power use on low-core-count PCs while
+        # providing no useful latency improvement for one streaming input.
+        self._num_threads = 1
         self._provider = "cpu"
         self._max_active_paths = 2
         self._keywords_score = 1.8
@@ -135,6 +138,11 @@ class WakeWordDetector:
             # 将 tokens.txt 复制到 ASCII 安全路径的用户目录下。
             tokens_path = self._ensure_ascii_path(tokens_path, lang)
 
+            # sherpa-onnx exits the whole process for malformed keyword files
+            # instead of raising a Python exception. Validate before crossing
+            # the native boundary so startup can report a useful error.
+            self._validate_keywords_file(tokens_path, keywords_path)
+
             logger.info(f"加载 KeywordSpotter 模型: {self._model_dir}")
 
             with self._onnx_lock:
@@ -187,6 +195,69 @@ class WakeWordDetector:
         shutil.copy2(file_path, safe_path)
         logger.debug(f"已复制 {file_path.name} 到 ASCII 安全路径: {safe_path}")
         return safe_path
+
+    @staticmethod
+    def _validate_keywords_file(tokens_path: Path, keywords_path: Path) -> None:
+        """Reject keyword lines that would terminate sherpa's native loader."""
+        token_ids = {
+            parts[0]
+            for line in tokens_path.read_text(encoding="utf-8").splitlines()
+            if (parts := line.split())
+        }
+
+        valid_lines = 0
+        for line_number, raw_line in enumerate(
+            keywords_path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            fields = raw_line.split()
+            if not fields or fields[0].startswith("#"):
+                continue
+
+            labels = [i for i, field in enumerate(fields) if field.startswith("@")]
+            if labels != [len(fields) - 1] or fields[-1] == "@":
+                raise ValueError(
+                    f"Invalid wake-word label on line {line_number}; "
+                    "the @label must be one field at the end"
+                )
+
+            keyword_fields = []
+            for field in fields[:-1]:
+                if field.startswith(":"):
+                    try:
+                        score = float(field[1:])
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"Invalid wake-word score on line {line_number}: {field}"
+                        ) from exc
+                    if not 0.1 <= score <= 10.0:
+                        raise ValueError(
+                            f"Wake-word score out of range on line {line_number}: {field}"
+                        )
+                    continue
+                if field.startswith("#"):
+                    try:
+                        threshold = float(field[1:])
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"Invalid wake-word threshold on line {line_number}: {field}"
+                        ) from exc
+                    if not 0.0 < threshold <= 1.0:
+                        raise ValueError(
+                            f"Wake-word threshold out of range on line {line_number}: {field}"
+                        )
+                    continue
+                keyword_fields.append(field)
+
+            unknown = [field for field in keyword_fields if field not in token_ids]
+            if unknown:
+                raise ValueError(
+                    f"Unknown wake-word token(s) on line {line_number}: "
+                    f"{', '.join(unknown)}"
+                )
+            valid_lines += 1
+
+        if valid_lines == 0:
+            raise ValueError("The wake-word file contains no valid entries")
 
     def _release_model(self):
         if not self._model_loaded:
@@ -249,7 +320,9 @@ class WakeWordDetector:
             self._paused = False
 
             # Create queue in event loop
-            self._audio_queue = asyncio.Queue(maxsize=100)
+            # Twenty-five 20 ms frames provide ample burst tolerance without
+            # allowing stale microphone audio to build up for several seconds.
+            self._audio_queue = asyncio.Queue(maxsize=25)
 
             # Create detection stream
             self._stream = self._keyword_spotter.create_stream()
@@ -348,12 +421,19 @@ class WakeWordDetector:
 
         while self._running and not self._stopping:
             try:
+                if not self._audio_queue:
+                    break
+
+                # Block until the microphone supplies a frame. The old 5 ms
+                # polling loop woke the event loop about 200 times per second
+                # even when there was no work to do.
+                audio_data = await self._audio_queue.get()
+                if audio_data is _STOP_SENTINEL:
+                    break
                 if self._paused or self._stopping:
-                    await asyncio.sleep(0.1)
                     continue
 
-                await self._process_audio()
-                await asyncio.sleep(0.005)
+                await self._process_audio(audio_data)
                 error_count = 0
 
             except asyncio.CancelledError:
@@ -388,16 +468,8 @@ class WakeWordDetector:
 
                 await asyncio.sleep(1)
 
-    async def _process_audio(self):
-        if self._stopping or not self._audio_queue:
-            return
-
-        try:
-            audio_data = self._audio_queue.get_nowait()
-        except asyncio.QueueEmpty:
-            return
-
-        if audio_data is _STOP_SENTINEL:
+    async def _process_audio(self, audio_data):
+        if self._stopping or audio_data is _STOP_SENTINEL:
             return
 
         if audio_data is None or len(audio_data) == 0:

@@ -29,19 +29,25 @@ class WindowsVolumeBackend:
 
     def _init(self) -> None:
         try:
-            POINTER = self._lazy_import("ctypes", "POINTER")
-            cast = self._lazy_import("ctypes", "cast")
-            CLSCTX_ALL = self._lazy_import("comtypes", "CLSCTX_ALL")
             AudioUtilities = self._lazy_import("pycaw.pycaw", "AudioUtilities")
-            IAudioEndpointVolume = self._lazy_import(
-                "pycaw.pycaw", "IAudioEndpointVolume"
-            )
 
             devices = AudioUtilities.GetSpeakers()
-            interface = devices.Activate(
-                IAudioEndpointVolume._iid_, CLSCTX_ALL, None
-            )
-            self.volume_control = cast(interface, POINTER(IAudioEndpointVolume))
+            endpoint_volume = getattr(devices, "EndpointVolume", None)
+            if endpoint_volume is not None:
+                # pycaw 2025+ wraps the endpoint and exposes the interface
+                # directly. Older releases returned the raw IMMDevice below.
+                self.volume_control = endpoint_volume
+            else:
+                POINTER = self._lazy_import("ctypes", "POINTER")
+                cast = self._lazy_import("ctypes", "cast")
+                CLSCTX_ALL = self._lazy_import("comtypes", "CLSCTX_ALL")
+                IAudioEndpointVolume = self._lazy_import(
+                    "pycaw.pycaw", "IAudioEndpointVolume"
+                )
+                interface = devices.Activate(
+                    IAudioEndpointVolume._iid_, CLSCTX_ALL, None
+                )
+                self.volume_control = cast(interface, POINTER(IAudioEndpointVolume))
             logger.debug("Windows音量控制初始化成功")
         except Exception as e:
             logger.error(f"Windows音量控制初始化失败: {e}", exc_info=True)

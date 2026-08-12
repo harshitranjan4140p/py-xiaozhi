@@ -78,15 +78,15 @@ class ConfigManager:
         },
         "WAKE_WORD_OPTIONS": {
             "USE_WAKE_WORD": True,
-            "MODEL_PATH": "models/zh",
-            "NUM_THREADS": 5,
+            "MODEL_PATH": "models/en",
+            "NUM_THREADS": 1,
             "PROVIDER": "cpu",
             "MAX_ACTIVE_PATHS": 2,
             "KEYWORDS_SCORE": 1.8,
             "KEYWORDS_THRESHOLD": 0.2,
             "NUM_TRAILING_BLANKS": 1,
-            "WAKE_WORD": "你好小智",
-            "WAKE_WORD_LANG": "zh",
+            "WAKE_WORD": "REN",
+            "WAKE_WORD_LANG": "en",
         },
         "CAMERA": {
             "camera_index": 0,
@@ -116,13 +116,27 @@ class ConfigManager:
             },
         },
         "AEC_OPTIONS": {
-            "ENABLED": False,
+            # Full duplex enables continuous conversation and voice
+            # interruption while the assistant is speaking.
+            "ENABLED": True,
             # AEC 在位时 TTS 不暂停音乐，混音闪避并行播放（引擎旁路则自动回退暂停）
             "MUSIC_PARALLEL": True,
             # 延迟补偿（协议帧数），实际 delay_ms = 40 + N * 帧长
             "FRAME_DELAY": 3,
             # 噪声抑制/高通预处理
             "ENABLE_PREPROCESS": True,
+            # Adaptive digital microphone gain helps quiet speech reach the
+            # remote ASR consistently without changing Windows mic volume.
+            "ENABLE_AGC": True,
+            "AGC_INITIAL_GAIN_DB": 6,
+            "AGC_MAX_GAIN_DB": 18,
+        },
+        "PROACTIVE_OPTIONS": {
+            "ENABLED": True,
+            "ACTIVITY_QUIET_MODE": True,
+            "GMAIL_ENABLED": True,
+            "GMAIL_POLL_SECONDS": 60,
+            "SPEAK_HIGH_PRIORITY": True,
         },
         # 可写目录覆盖（config 仍固定在用户数据/config；null=默认）
         # 环境变量优先：XIAOZHI_CACHE_DIR / XIAOZHI_LOG_DIR /
@@ -180,6 +194,7 @@ class ConfigManager:
                 "asyncio": "WARNING",
                 "paho": "WARNING",
                 "PIL": "WARNING",
+                "qasync": "WARNING",
             },
         },
         # 音乐 API（空字符串=运行时用内置默认 URL）

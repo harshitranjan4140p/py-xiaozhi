@@ -99,4 +99,8 @@ class BpeConverter(KeywordConverter):
             all_tokens.extend(tokens)
 
         bpe_str = " ".join(all_tokens)
-        return f"{bpe_str} @{normalized}"
+        # Sherpa treats whitespace after ``@`` as another model token. A
+        # multi-word label such as ``@HEY REN`` can therefore terminate the
+        # native loader. Keep the spoken tokens, but use one safe label field.
+        result_label = re.sub(r"\s+", "_", normalized)
+        return f"{bpe_str} @{result_label}"

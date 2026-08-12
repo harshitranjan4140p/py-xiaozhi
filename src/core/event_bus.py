@@ -39,6 +39,8 @@ class Events:
     # 请求重新枚举音频设备（设置页刷新；需先停流再 PortAudio reinit）
     # payload: 可选 asyncio.Future，完成时 set_result(list|dict|None)
     AUDIO_DEVICES_REFRESH_REQUEST = "audio_devices_refresh_request"
+    # Explicit local wake word; quiet mode grants a short conversation override.
+    USER_WAKE_WORD = "user_wake_word"
 
     # 应用生命周期
     APP_SHUTDOWN = "app_shutdown"

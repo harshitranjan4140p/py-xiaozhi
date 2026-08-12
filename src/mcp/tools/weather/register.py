@@ -1,4 +1,4 @@
-"""天气 MCP 工具注册（当前 mock，待接真 API）."""
+"""Register real weather MCP tools backed by Open-Meteo."""
 
 from __future__ import annotations
 
@@ -13,29 +13,26 @@ logger = get_logger()
 
 
 def register_weather_tools(add_tool: Callable[[McpTool], None]) -> None:
-    """向 McpServer 注册天气工具."""
-
     tools: list[McpTool] = [
         McpTool(
             "get_weather",
             (
-                "获取指定城市的当前天气。"
-                "参数: city - 城市名称（如：北京、上海、广州）"
+                "Get real current weather for any city using Open-Meteo. Call this "
+                "for current temperature, conditions, humidity, wind, or rain."
             ),
             PropertyList(
-                [Property("city", PropertyType.STRING, default_value="北京")]
+                [Property("city", PropertyType.STRING, default_value="New Delhi")]
             ),
             get_weather_payload,
         ),
         McpTool(
             "get_forecast",
-            (
-                "获取指定城市的天气预报。"
-                "参数: city - 城市名称, days - 预报天数(1-7天)"
-            ),
+            "Get a real 1-to-7-day weather forecast for any city using Open-Meteo.",
             PropertyList(
                 [
-                    Property("city", PropertyType.STRING, default_value="北京"),
+                    Property(
+                        "city", PropertyType.STRING, default_value="New Delhi"
+                    ),
                     Property(
                         "days",
                         PropertyType.INTEGER,
@@ -48,7 +45,6 @@ def register_weather_tools(add_tool: Callable[[McpTool], None]) -> None:
             get_forecast_payload,
         ),
     ]
-
     for tool in tools:
         add_tool(tool)
-    logger.info("已注册 %d 个天气 MCP 工具（register_weather_tools, mock）", len(tools))
+    logger.info("Registered %d real weather MCP tools", len(tools))

@@ -59,6 +59,9 @@ class AecEngine:
         far_rate: int = 48000,
         delay_ms: int = 60,
         enable_preprocess: bool = True,
+        enable_agc: bool = True,
+        agc_initial_gain_db: float = 6.0,
+        agc_max_gain_db: float = 18.0,
     ):
         """初始化并加载 APM；失败时 active=False（旁路）.
 
@@ -94,7 +97,12 @@ class AecEngine:
         self._far_out = (ctypes.c_short * self._frame)()
 
         try:
-            self._init_apm(enable_preprocess)
+            self._init_apm(
+                enable_preprocess,
+                enable_agc,
+                agc_initial_gain_db,
+                agc_max_gain_db,
+            )
             if self._far_rate != self._near_rate:
                 import soxr
 
@@ -109,13 +117,20 @@ class AecEngine:
             logger.info(
                 f"AEC 引擎已启用 | near {self._near_rate}Hz, "
                 f"far {self._far_rate}Hz→{self._near_rate}Hz, "
-                f"delay {self._delay_ms}ms, preprocess={enable_preprocess}"
+                f"delay {self._delay_ms}ms, preprocess={enable_preprocess}, "
+                f"adaptive_gain={enable_agc}"
             )
         except Exception as e:
             logger.warning(f"AEC 引擎初始化失败，已旁路: {e}")
             self._release()
 
-    def _init_apm(self, enable_preprocess: bool) -> None:
+    def _init_apm(
+        self,
+        enable_preprocess: bool,
+        enable_agc: bool,
+        agc_initial_gain_db: float,
+        agc_max_gain_db: float,
+    ) -> None:
         """加载动态库、应用配置、创建流配置."""
         apm_mod = _import_webrtc_apm()
 
@@ -128,6 +143,19 @@ class AecEngine:
             config.high_pass.enabled = True
             config.noise_suppress.enabled = True
             config.noise_suppress.noise_level = apm_mod.NoiseSuppressionLevel.MODERATE
+        if enable_agc:
+            # WebRTC AGC2 is fully digital: it evens out quiet/normal speech
+            # after echo cancellation and limits gain to avoid pumping noise.
+            config.gain_control2.enabled = True
+            config.gain_control2.adaptive_controller.enabled = True
+            config.gain_control2.adaptive_controller.initial_gain_db = float(
+                max(0.0, min(agc_initial_gain_db, 20.0))
+            )
+            config.gain_control2.adaptive_controller.max_gain_db = float(
+                max(6.0, min(agc_max_gain_db, 30.0))
+            )
+            config.gain_control2.adaptive_controller.headroom_db = 5.0
+            config.gain_control2.adaptive_controller.max_output_noise_level_dbfs = -50.0
 
         ret = self._apm.apply_config(config)
         if ret != 0:

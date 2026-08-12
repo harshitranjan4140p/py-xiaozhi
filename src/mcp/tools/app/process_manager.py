@@ -152,7 +152,6 @@ def list_running_applications(filter_name: str = "") -> list[dict]:
                         "name": name,
                         "display_name": name,
                         "exe": exe,
-                        "command": cmd,
                         "type": "application",
                     }
                 )
@@ -166,7 +165,6 @@ def list_running_applications(filter_name: str = "") -> list[dict]:
                         "name": name,
                         "display_name": name,
                         "exe": exe,
-                        "command": " ".join(info.get("cmdline") or []),
                         "type": "application",
                     }
                 )

@@ -317,6 +317,10 @@ def test_app_and_weather_register_not_decorator_discovery():
     assert "self.application.launch" in names2
     assert "get_weather" in names2
     assert "self.audio_speaker.set_volume" in names2
+    assert "self.time.get_current" in names2
+    assert "self.timer.start" in names2
+    assert "web.search" in names2
+    assert "web.read_page" in names2
 
     # 装饰器模块已移除
     import importlib.util
@@ -898,7 +902,7 @@ async def test_ui_plugin_routes_music_to_music_line():
     )
     await plugin.on_incoming_json({"type": "tts", "text": "你好小智"})
 
-    assert any("正在播放" in t for t in vp.music)
+    assert any("Playing" in t for t in vp.music)
     assert "[00:01/03:00] 第一句" in vp.music
     assert "你好小智" in vp.chat
     assert not any("正在播放" in t or "第一句" in t for t in vp.chat)
@@ -1007,12 +1011,12 @@ async def test_auto_session_button_start_stop():
 
     await session.auto_session_toggle()
     assert session.auto_session_active is True
-    assert vp.buttons[-1] == "停止对话"
+    assert vp.buttons[-1] == "Stop continuous"
     assert starts
 
     await session.auto_session_toggle()
     assert session.auto_session_active is False
-    assert vp.buttons[-1] == "开始对话"
+    assert vp.buttons[-1] == "Start continuous"
     assert "stop" in stops
 
 

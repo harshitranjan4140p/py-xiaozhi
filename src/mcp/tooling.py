@@ -152,6 +152,9 @@ class McpTool:
     description: str
     properties: PropertyList
     callback: Callable[[Dict[str, Any]], ReturnValue]
+    # Mail bodies, file contents, and screen data must not be copied into the
+    # persistent application log. They are still returned to the active model.
+    sensitive_result: bool = False
 
     def to_json(self) -> Dict[str, Any]:
         """

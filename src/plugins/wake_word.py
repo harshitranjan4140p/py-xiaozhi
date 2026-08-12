@@ -100,6 +100,9 @@ class WakeWordPlugin(Plugin):
         唤醒词检测回调.
         """
         try:
+            from src.core.event_bus import Events
+
+            await self._ctx.event_bus.emit(Events.USER_WAKE_WORD, str(wake_word))
             if self._ctx.is_speaking():
                 await self._cmd.abort_speaking(AbortReason.WAKE_WORD_DETECTED)
                 if self._audio_plugin and self._audio_plugin.codec:

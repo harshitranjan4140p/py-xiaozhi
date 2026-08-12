@@ -1,1 +1,6 @@
-▁MO S S @MOSS
+▁RE N :1.4 #0.40 @REN
+▁HE Y ▁RE N :1.8 #0.28 @HEY_REN
+▁HI ▁RE N :1.7 #0.30 @HI_REN
+▁HE LL O ▁RE N :1.7 #0.30 @HELLO_REN
+▁W RE N :1.3 #0.42 @WREN
+▁RA N :1.3 #0.42 @RAN

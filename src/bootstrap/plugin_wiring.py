@@ -58,6 +58,7 @@ async def setup_plugins(
     """绑定共享服务、注册并初始化插件、挂资源清理与音频直连."""
     from src.plugins.audio import AudioPlugin
     from src.plugins.mcp import McpPlugin
+    from src.plugins.proactive import ProactivePlugin
     from src.plugins.shortcuts import ShortcutsPlugin
     from src.plugins.ui import UIPlugin
     from src.plugins.wake_word import WakeWordPlugin
@@ -67,6 +68,7 @@ async def setup_plugins(
     # 创建插件实例（Audio 经事件发布 codec，不注入 MusicPlayer）
     audio_plugin = AudioPlugin()
     wake_word_plugin = WakeWordPlugin()
+    proactive_plugin = ProactivePlugin()
     ui_plugin = UIPlugin(mode=mode, task_manager=container.tasks)
     shortcuts_plugin = ShortcutsPlugin()
     mcp_plugin = McpPlugin(
@@ -78,6 +80,7 @@ async def setup_plugins(
         mcp_plugin,
         audio_plugin,
         wake_word_plugin,
+        proactive_plugin,
         ui_plugin,
         shortcuts_plugin,
     )

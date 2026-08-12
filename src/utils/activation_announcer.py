@@ -25,7 +25,7 @@ _DEFAULT_SAMPLE_RATE = 24000
 class ActivationAnnouncer:
     """激活验证码播报器."""
 
-    def __init__(self, locale: str = "zh-CN"):
+    def __init__(self, locale: str = "en-US"):
         self._locale = locale
         self._stop_flag = threading.Event()
         self._play_thread: threading.Thread | None = None
@@ -161,7 +161,7 @@ class ActivationAnnouncer:
 _announcer: ActivationAnnouncer | None = None
 
 
-def announce_activation_code(code: str, locale: str = "zh-CN") -> None:
+def announce_activation_code(code: str, locale: str = "en-US") -> None:
     """播报激活验证码.
 
     Args:

@@ -13,11 +13,11 @@ def apply_code_side_effects(code: str, message: Optional[str] = None) -> None:
     """日志 + 剪贴板 + 播报；不负责 CLI/GUI 文案."""
     if not code:
         return
-    msg = message or "请在控制面板输入验证码"
+    msg = message or "Enter the verification code in the control panel"
     logger.info(f"激活提示: {msg}")
     logger.info(f"验证码: {code}")
 
-    text = f".请登录到控制面板添加设备，输入验证码：{' '.join(code)}..."
+    text = f"Open the control panel, add this device, and enter: {' '.join(code)}."
     try:
         from src.utils.common_utils import handle_verification_code
 
@@ -28,7 +28,7 @@ def apply_code_side_effects(code: str, message: Optional[str] = None) -> None:
     try:
         from src.utils.activation_announcer import announce_activation_code
 
-        announce_activation_code(code, locale="zh-CN")
+        announce_activation_code(code, locale="en-US")
     except Exception as e:
         logger.debug(f"验证码播报失败: {e}")
 
@@ -39,4 +39,4 @@ def announce_code(code: str) -> None:
         return
     from src.utils.activation_announcer import announce_activation_code
 
-    announce_activation_code(code, locale="zh-CN")
+    announce_activation_code(code, locale="en-US")

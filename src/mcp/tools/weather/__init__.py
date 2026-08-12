@@ -1,7 +1,4 @@
-"""天气工具 MCP.
-
-- register_weather_tools: 显式注册（当前 mock，待接真 API）
-"""
+"""Real weather MCP tools."""
 
 from .register import register_weather_tools
 

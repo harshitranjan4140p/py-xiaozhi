@@ -59,6 +59,10 @@ def extract_verification_code(text: str) -> Optional[str]:
             "面板",
             "xiaozhi.me",
             "激活码",
+            "verification code",
+            "activation code",
+            "control panel",
+            "add this device",
         ]
 
         # 检查文本是否包含激活相关关键词
@@ -77,12 +81,16 @@ def extract_verification_code(text: str) -> Optional[str]:
             r"激活码[：:]\s*(\d{6})",
             r"(\d{6})[，,。.]",
             r"[，,。.]\s*(\d{6})",
+            r"(?:verification|activation) code[:\s]+(\d{6})",
+            r"enter[:\s]+((?:\d\s*){6})",
         ]
 
         for pattern in patterns:
             match = re.search(pattern, text)
             if match:
-                code = match.group(1)
+                code = "".join(match.group(1).split())
+                if len(code) != 6 or not code.isdigit():
+                    continue
                 logger.info(f"已从文本中提取验证码: {code}")
                 return code
 

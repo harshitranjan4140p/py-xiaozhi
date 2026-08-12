@@ -93,14 +93,11 @@ def register_screenshot_tools(
         McpTool(
             "take_screenshot",
             (
-                "【桌面截图/屏幕分析】当用户提到：截屏、截图、看看桌面、分析屏幕、桌面上有什么、"
-                "屏幕截图、查看当前界面、分析当前页面、读取屏幕内容、屏幕OCR 时调用本工具。"
-                "功能：①截取整个桌面画面；②屏幕内容识别与分析；③屏幕OCR文字提取；④界面元素分析；"
-                "⑤应用程序识别；⑥错误信息截图分析；⑦桌面状态检查；⑧多屏幕截图。"
-                "参数说明：{ question: '你想了解的关于桌面/屏幕的问题', display: '显示器选择(可选)' }；"
-                "display可选值：'main'/'主屏'/'笔记本'(主显示器), 'secondary'/'副屏'/'外屏'(副显示器), 或留空(所有显示器)；"
-                "适用场景：桌面截图、屏幕分析、界面问题诊断、应用状态查看、错误截图分析等。"
-                "注意：该工具会截取桌面，请确保用户同意截图操作。"
+                "Capture and visually analyze the user's Windows desktop using XiaoZhi's vision service. "
+                "Call this only when the user explicitly asks you to look at, read, inspect, or diagnose what is on the screen. "
+                "It can identify applications, visible text, UI elements, errors, and multiple displays. "
+                "Set question to exactly what should be inspected. display may be 'main', 'secondary', a display number, or empty for all displays. "
+                "The screenshot leaves the PC and is sent to XiaoZhi's configured vision endpoint."
             ),
             PropertyList(
                 [
@@ -109,6 +106,7 @@ def register_screenshot_tools(
                 ]
             ),
             take_screenshot,
+            sensitive_result=True,
         )
     )
     logger.info("已注册 take_screenshot（无全局单例）")
