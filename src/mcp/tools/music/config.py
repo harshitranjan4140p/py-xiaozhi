@@ -1,4 +1,8 @@
-"""音乐相关配置读取."""
+"""Legacy local music playback configuration.
+
+Online catalogue search is intentionally disabled until a legal and reliable
+provider is selected.
+"""
 
 from src.logging import get_logger
 

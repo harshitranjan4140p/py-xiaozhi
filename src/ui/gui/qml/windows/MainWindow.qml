@@ -1,114 +1,222 @@
-// 主窗口 - 匹配原布局
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Qt5Compat.GraphicalEffects
 import "../theme"
 import "../components"
 
 AppWindow {
     id: root
 
-    width: 420
-    height: 520
-    minimumWidth: 360
-    minimumHeight: 420
+    width: 480
+    height: 680
+    minimumWidth: 410
+    minimumHeight: 560
     title: ""
-    // 由 QmlAppHost.show_root 控制显示；避免 QML 加载瞬间抢焦点
     visible: false
 
-    // 直接使用 ColumnLayout，不需要额外的 Rectangle 层
-    // AppWindow 已经提供了带圆角的容器
-    ColumnLayout {
-        anchors.fill: parent
-        spacing: 0
+    readonly property string statusLower: (mainModel && mainModel.statusText ? mainModel.statusText : "ready").toLowerCase()
+    readonly property bool isListening: statusLower.indexOf("listening") >= 0
+    readonly property bool isSpeaking: statusLower.indexOf("speaking") >= 0
+    readonly property bool isActive: isListening || isSpeaking
 
-            // 自定义标题栏 - 平台自适应
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.background
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: "#0B1425" }
+            GradientStop { position: 0.52; color: "#070B13" }
+            GradientStop { position: 1.0; color: "#0A101A" }
+        }
+
+        Rectangle {
+            width: 360
+            height: 360
+            radius: 180
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            anchors.topMargin: 58
+            color: root.isListening ? "#1432D6FF" : (root.isSpeaking ? "#142A70FF" : "#0B32D6FF")
+
+            SequentialAnimation on opacity {
+                loops: Animation.Infinite
+                running: true
+                NumberAnimation { to: root.isActive ? 0.95 : 0.45; duration: 1200; easing.type: Easing.InOutSine }
+                NumberAnimation { to: root.isActive ? 0.45 : 0.25; duration: 1200; easing.type: Easing.InOutSine }
+            }
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+
             TitleBar {
                 Layout.fillWidth: true
+                title: "REN  //  AI COMPANION"
                 showMaximize: true
                 onMinimizeClicked: root.showMinimized()
-                onMaximizeClicked: {
-                    if (root.visibility === Window.FullScreen || root.visibility === Window.Maximized) {
-                        root.showNormal()
-                    } else {
-                        root.showMaximized()
-                    }
-                }
-                onCloseClicked: {
-                    if (eventBridge) eventBridge.onQuitRequest()
-                }
+                onMaximizeClicked: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
+                onCloseClicked: if (eventBridge) eventBridge.onQuitRequest()
             }
 
-            // 状态卡片区域
-            Rectangle {
+            Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                color: "transparent"
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: Theme.spacingMd
+                    anchors.leftMargin: Theme.spacingXl
+                    anchors.rightMargin: Theme.spacingXl
+                    anchors.topMargin: Theme.spacingMd
+                    anchors.bottomMargin: Theme.spacingLg
                     spacing: Theme.spacingMd
 
-                    // 状态标签
-                    Rectangle {
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 40
-                        color: Theme.primaryLight
-                        radius: Theme.radiusMd
+                        Layout.preferredHeight: 34
 
-                        Text {
-                            anchors.centerIn: parent
-                            text: (mainModel && mainModel.statusText) ? mainModel.statusText : "Ready"
-                            font.pixelSize: Theme.fontSizeMd
-                            font.weight: Font.Bold
-                            color: Theme.primaryText
+                        Row {
+                            spacing: 8
+                            Layout.alignment: Qt.AlignVCenter
+
+                            Rectangle {
+                                width: 8
+                                height: 8
+                                radius: 4
+                                color: mainModel && mainModel.connected ? Theme.success : Theme.error
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+
+                            Text {
+                                text: mainModel && mainModel.connected ? "SYSTEM ONLINE" : "LOCAL MODE"
+                                color: Theme.textPlaceholder
+                                font.family: Theme.fontFamilyMono
+                                font.pixelSize: Theme.fontSizeXs
+                                font.letterSpacing: 1.4
+                            }
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        Rectangle {
+                            Layout.preferredWidth: statusLabel.implicitWidth + 28
+                            Layout.preferredHeight: 30
+                            radius: 15
+                            color: root.isListening ? "#1832D6FF" : (root.isSpeaking ? "#182A70FF" : Theme.primaryLight)
+                            border.width: 1
+                            border.color: root.isActive ? Theme.primary : Theme.border
+
+                            Text {
+                                id: statusLabel
+                                anchors.centerIn: parent
+                                text: mainModel && mainModel.statusText ? mainModel.statusText : "Ready"
+                                color: root.isActive ? Theme.primaryText : Theme.textSecondary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSizeSm
+                                font.weight: Font.DemiBold
+                            }
                         }
                     }
 
-                    // 表情显示区域
                     Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        Layout.minimumHeight: 80
+                        Layout.minimumHeight: 260
 
-                        property string currentEmotionUrl: (mainModel && mainModel.emotionUrl) ? mainModel.emotionUrl : ""
-
-                        AnimatedImage {
+                        Rectangle {
+                            id: pulseRing
                             anchors.centerIn: parent
-                            width: Math.max(Math.min(parent.width, parent.height) * 0.7, 60)
+                            width: Math.min(parent.width, parent.height) * 0.90
                             height: width
-                            source: parent.currentEmotionUrl
-                            fillMode: Image.PreserveAspectFit
-                            playing: true
-                            visible: parent.currentEmotionUrl.length > 0 && parent.currentEmotionUrl.indexOf("file://") === 0
+                            radius: width / 2
+                            color: "transparent"
+                            border.width: root.isActive ? 2 : 1
+                            border.color: root.isListening ? "#7A32D6FF" : (root.isSpeaking ? "#7A845BFF" : "#332C8FAA")
+
+                            SequentialAnimation on scale {
+                                loops: Animation.Infinite
+                                running: true
+                                NumberAnimation { to: root.isActive ? 1.035 : 1.015; duration: root.isActive ? 620 : 1600; easing.type: Easing.InOutSine }
+                                NumberAnimation { to: 0.985; duration: root.isActive ? 620 : 1600; easing.type: Easing.InOutSine }
+                            }
                         }
 
-                        Text {
+                        DropShadow {
+                            anchors.fill: avatarFrame
+                            source: avatarFrame
+                            horizontalOffset: 0
+                            verticalOffset: 0
+                            radius: root.isActive ? 32 : 20
+                            samples: 32
+                            color: root.isListening ? "#8832D6FF" : (root.isSpeaking ? "#774E63FF" : "#552A70FF")
+                            transparentBorder: true
+                        }
+
+                        Rectangle {
+                            id: avatarFrame
                             anchors.centerIn: parent
-                            text: parent.currentEmotionUrl.indexOf("file://") !== 0 ? (parent.currentEmotionUrl || "😊") : ""
-                            font.pixelSize: 80
-                            visible: parent.currentEmotionUrl.indexOf("file://") !== 0
+                            width: Math.min(parent.width, parent.height) * 0.82
+                            height: width
+                            radius: 28
+                            color: "#09111F"
+                            border.width: 2
+                            border.color: root.isActive ? Theme.primary : "#334B70"
+
+                            Image {
+                                id: avatarImage
+                                anchors.fill: parent
+                                anchors.margins: 4
+                                source: mainModel && mainModel.emotionUrl ? mainModel.emotionUrl : ""
+                                fillMode: Image.PreserveAspectCrop
+                                smooth: true
+                                mipmap: true
+                                asynchronous: true
+
+                                layer.enabled: true
+                                layer.effect: OpacityMask {
+                                    maskSource: Rectangle {
+                                        width: avatarImage.width
+                                        height: avatarImage.height
+                                        radius: 24
+                                    }
+                                }
+
+                                Behavior on opacity { NumberAnimation { duration: 180 } }
+                                onSourceChanged: opacity = source.toString().length > 0 ? 1.0 : 0.0
+                            }
+
+                            Text {
+                                anchors.centerIn: parent
+                                visible: !avatarImage.source || avatarImage.source.toString().length === 0
+                                text: "REN"
+                                color: Theme.primaryText
+                                font.family: Theme.fontFamilyMono
+                                font.pixelSize: Theme.fontSizeXxl
+                                font.letterSpacing: 5
+                            }
                         }
                     }
 
-                    // 对话 + 音乐行
                     Rectangle {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 72
-                        color: "transparent"
+                        Layout.preferredHeight: musicText.visible ? 92 : 76
+                        radius: Theme.radiusLg
+                        color: "#B30D1624"
+                        border.width: 1
+                        border.color: "#243650"
 
                         Column {
                             anchors.fill: parent
-                            anchors.margins: Theme.spacingSm
+                            anchors.margins: Theme.spacingMd
                             spacing: Theme.spacingXs
 
                             Text {
                                 width: parent.width
-                                height: parent.height - (musicLineText.visible ? 22 : 0)
-                                text: (mainModel && mainModel.ttsText) ? mainModel.ttsText : "Ready"
+                                height: musicText.visible ? parent.height - 24 : parent.height
+                                text: mainModel && mainModel.ttsText ? mainModel.ttsText : "Say ‘Hey Ren’ when you need me."
+                                color: mainModel && mainModel.ttsText ? Theme.textPrimary : Theme.textPlaceholder
+                                font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontSizeSm
-                                color: Theme.textSecondary
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                                 wrapMode: Text.WordWrap
@@ -116,229 +224,147 @@ AppWindow {
                             }
 
                             Text {
-                                id: musicLineText
+                                id: musicText
                                 width: parent.width
                                 visible: mainModel && mainModel.musicLine && mainModel.musicLine.length > 0
                                 text: mainModel ? mainModel.musicLine : ""
+                                color: Theme.primaryText
+                                font.family: Theme.fontFamilyMono
                                 font.pixelSize: Theme.fontSizeXs
-                                color: Theme.textPlaceholder
                                 horizontalAlignment: Text.AlignHCenter
                                 elide: Text.ElideRight
                             }
                         }
                     }
-                }
-            }
 
-            // 按钮区域
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 72
-                color: Theme.backgroundSecondary
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: Theme.spacingMd
-                    anchors.rightMargin: Theme.spacingMd
-                    anchors.bottomMargin: 10
-                    spacing: Theme.spacingSm
-
-                    // 手动模式按钮（点击切换录音）
-                    Button {
-                        id: manualBtn
-                        Layout.preferredWidth: 100
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: 140
-                        Layout.preferredHeight: 38
-                        text: (mainModel && mainModel.buttonText) ? mainModel.buttonText : "Hold to talk"
-                        visible: !(mainModel && mainModel.autoMode)
-
-                        background: Rectangle {
-                            color: manualBtn.pressed ? Theme.primaryPressed : (manualBtn.hovered ? Theme.primaryHover : Theme.primary)
-                            radius: Theme.radiusMd
-                        }
-
-                        contentItem: Text {
-                            text: manualBtn.text
-                            font.pixelSize: Theme.fontSizeSm
-                            color: "white"
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-
-                        onPressed: if (eventBridge) eventBridge.onButtonPress()
-                        onReleased: if (eventBridge) eventBridge.onButtonRelease()
-                    }
-
-                    // 自动模式按钮
-                    Button {
-                        id: autoBtn
-                        Layout.preferredWidth: 100
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: 140
-                        Layout.preferredHeight: 38
-                        text: (mainModel && mainModel.buttonText) ? mainModel.buttonText : "Start continuous"
-                        visible: mainModel && mainModel.autoMode
-
-                        background: Rectangle {
-                            color: autoBtn.pressed ? Theme.primaryPressed : (autoBtn.hovered ? Theme.primaryHover : Theme.primary)
-                            radius: Theme.radiusMd
-                        }
-
-                        contentItem: Text {
-                            text: autoBtn.text
-                            font.pixelSize: Theme.fontSizeSm
-                            color: "white"
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-
-                        onClicked: if (eventBridge) eventBridge.onAutoStart()
-                    }
-
-                    // 打断对话
-                    Button {
-                        id: abortBtn
-                        Layout.preferredWidth: 80
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: 120
-                        Layout.preferredHeight: 38
-                        text: "Interrupt"
-
-                        background: Rectangle {
-                            color: abortBtn.pressed ? Theme.divider : (abortBtn.hovered ? Theme.backgroundHover : Theme.backgroundSecondary)
-                            radius: Theme.radiusMd
-                            border.width: 1
-                            border.color: Theme.border
-                        }
-
-                        contentItem: Text {
-                            text: abortBtn.text
-                            font.pixelSize: Theme.fontSizeSm
-                            color: Theme.textPrimary
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-
-                        onClicked: if (eventBridge) eventBridge.onAbort()
-                    }
-
-                    // 输入 + 发送
                     RowLayout {
                         Layout.fillWidth: true
-                        Layout.minimumWidth: 120
-                        Layout.preferredHeight: 38
+                        Layout.preferredHeight: 40
+                        spacing: Theme.spacingSm
+
+                        Button {
+                            id: conversationBtn
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 40
+                            text: mainModel && mainModel.buttonText ? mainModel.buttonText : "Start conversation"
+                            background: Rectangle {
+                                radius: Theme.radiusMd
+                                color: conversationBtn.pressed ? Theme.primaryPressed : (conversationBtn.hovered ? Theme.primaryHover : Theme.primary)
+                            }
+                            contentItem: Text {
+                                text: conversationBtn.text
+                                color: "#041017"
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSizeSm
+                                font.weight: Font.Bold
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            onClicked: if (eventBridge) eventBridge.onAutoStart()
+                        }
+
+                        Button {
+                            id: interruptBtn
+                            Layout.preferredWidth: 92
+                            Layout.preferredHeight: 40
+                            text: "Interrupt"
+                            background: Rectangle {
+                                radius: Theme.radiusMd
+                                color: interruptBtn.pressed ? Theme.divider : (interruptBtn.hovered ? Theme.backgroundHover : Theme.backgroundSecondary)
+                                border.width: 1
+                                border.color: Theme.border
+                            }
+                            contentItem: Text {
+                                text: interruptBtn.text
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSizeSm
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            onClicked: if (eventBridge) eventBridge.onAbort()
+                        }
+
+                        Button {
+                            id: settingsBtn
+                            Layout.preferredWidth: 44
+                            Layout.preferredHeight: 40
+                            text: "⚙"
+                            background: Rectangle {
+                                radius: Theme.radiusMd
+                                color: settingsBtn.pressed ? Theme.divider : (settingsBtn.hovered ? Theme.backgroundHover : Theme.backgroundSecondary)
+                                border.width: 1
+                                border.color: Theme.border
+                            }
+                            contentItem: Text {
+                                text: settingsBtn.text
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontSizeLg
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            onClicked: if (eventBridge) eventBridge.onOpenSettings()
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 40
                         spacing: Theme.spacingSm
 
                         Rectangle {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 38
-                            color: Theme.background
+                            Layout.preferredHeight: 40
+                            color: Theme.backgroundSecondary
                             radius: Theme.radiusMd
-                            border.color: textInput.activeFocus ? Theme.primary : Theme.border
                             border.width: 1
+                            border.color: textInput.activeFocus ? Theme.primary : Theme.border
 
                             TextInput {
                                 id: textInput
                                 anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
                                 verticalAlignment: TextInput.AlignVCenter
-                                font.pixelSize: Theme.fontSizeSm
                                 color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSizeSm
                                 selectByMouse: true
                                 clip: true
+                                Keys.onReturnPressed: sendText()
 
                                 Text {
                                     anchors.fill: parent
                                     text: "Type a message..."
-                                    font: textInput.font
                                     color: Theme.textPlaceholder
+                                    font: textInput.font
                                     verticalAlignment: Text.AlignVCenter
                                     visible: !textInput.text && !textInput.activeFocus
                                 }
-
-                                Keys.onReturnPressed: sendText()
                             }
                         }
 
                         Button {
                             id: sendBtn
-                            Layout.preferredWidth: 60
-                            Layout.maximumWidth: 84
-                            Layout.preferredHeight: 38
+                            Layout.preferredWidth: 68
+                            Layout.preferredHeight: 40
                             text: "Send"
-
                             background: Rectangle {
-                                color: sendBtn.pressed ? Theme.primaryPressed : (sendBtn.hovered ? Theme.primaryHover : Theme.primary)
                                 radius: Theme.radiusMd
+                                color: sendBtn.pressed ? Theme.primaryPressed : (sendBtn.hovered ? Theme.primaryHover : Theme.primaryLight)
+                                border.width: 1
+                                border.color: Theme.primary
                             }
-
                             contentItem: Text {
                                 text: sendBtn.text
+                                color: Theme.primaryText
                                 font.pixelSize: Theme.fontSizeSm
-                                color: "white"
+                                font.weight: Font.DemiBold
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
-
                             onClicked: sendText()
                         }
                     }
-
-                    // 模式切换
-                    Button {
-                        id: modeBtn
-                        Layout.preferredWidth: 80
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: 120
-                        Layout.preferredHeight: 38
-                        text: (mainModel && mainModel.modeText) ? mainModel.modeText : "Push to talk"
-
-                        background: Rectangle {
-                            color: modeBtn.pressed ? Theme.divider : (modeBtn.hovered ? Theme.backgroundHover : Theme.backgroundSecondary)
-                            radius: Theme.radiusMd
-                            border.width: 1
-                            border.color: Theme.border
-                        }
-
-                        contentItem: Text {
-                            text: modeBtn.text
-                            font.pixelSize: Theme.fontSizeSm
-                            color: Theme.textPrimary
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-
-                        onClicked: if (eventBridge) eventBridge.onAutoToggle()
-                    }
-
-                    // 参数设置
-                    Button {
-                        id: settingsBtn
-                        Layout.preferredWidth: 80
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: 120
-                        Layout.preferredHeight: 38
-                        text: "Settings"
-
-                        background: Rectangle {
-                            color: settingsBtn.pressed ? Theme.divider : (settingsBtn.hovered ? Theme.backgroundHover : Theme.backgroundSecondary)
-                            radius: Theme.radiusMd
-                            border.width: 1
-                            border.color: Theme.border
-                        }
-
-                        contentItem: Text {
-                            text: settingsBtn.text
-                            font.pixelSize: Theme.fontSizeSm
-                            color: Theme.textPrimary
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-
-                        onClicked: if (eventBridge) eventBridge.onOpenSettings()
-                    }
+                }
             }
         }
     }

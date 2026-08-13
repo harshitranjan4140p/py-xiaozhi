@@ -38,27 +38,9 @@ Rectangle {
             Layout.fillWidth: true
             spacing: Theme.spacingMd
 
-            // 手动/自动模式切换
-            XButton {
-                Layout.fillWidth: true
-                text: mainModel.autoMode ? "Use push to talk" : "Use continuous mode"
-                variant: "secondary"
-                onClicked: eventBridge.onAutoToggle()
-            }
-
-            // 说话按钮（手动模式）
             XButton {
                 Layout.fillWidth: true
                 text: mainModel.buttonText
-                visible: !mainModel.autoMode
-                onPressed: eventBridge.onButtonPress()
-                onReleased: eventBridge.onButtonRelease()
-            }
-
-            XButton {
-                Layout.fillWidth: true
-                text: mainModel.buttonText
-                visible: mainModel.autoMode
                 onClicked: eventBridge.onAutoStart()
             }
 

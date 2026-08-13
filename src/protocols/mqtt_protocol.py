@@ -312,10 +312,12 @@ class MqttProtocol(Protocol):
 
             self._start_connection_monitor()
 
+            from src.mcp.external_endpoint import external_mcp_is_configured
+
             hello_message = {
                 "type": "hello",
                 "version": 3,
-                "features": {"mcp": True},
+                "features": {"mcp": not external_mcp_is_configured()},
                 "transport": "udp",
                 "audio_params": {
                     "format": "opus",

@@ -87,6 +87,10 @@ class ConfigManager:
             "NUM_TRAILING_BLANKS": 1,
             "WAKE_WORD": "REN",
             "WAKE_WORD_LANG": "en",
+            # One wake phrase opens a normal conversation. After this much
+            # silence following the last exchange, Ren returns to local-only
+            # wake-word detection.
+            "CONVERSATION_IDLE_SECONDS": 30,
         },
         "CAMERA": {
             "camera_index": 0,
@@ -105,10 +109,10 @@ class ConfigManager:
         },
         "SHORTCUTS": {
             "ENABLED": True,
-            "MANUAL_PRESS": {"modifier": "ctrl", "key": "j", "description": "按住说话"},
-            "AUTO_TOGGLE": {"modifier": "ctrl", "key": "k", "description": "自动对话"},
+            "MANUAL_PRESS": {"modifier": "ctrl", "key": "j", "description": "开始/结束免手持对话"},
+            "AUTO_TOGGLE": {"modifier": "ctrl", "key": "k", "description": "开始免手持对话"},
             "ABORT": {"modifier": "ctrl", "key": "q", "description": "中断对话"},
-            "MODE_TOGGLE": {"modifier": "ctrl", "key": "m", "description": "切换模式"},
+            "MODE_TOGGLE": {"modifier": "ctrl", "key": "m", "description": "开始/结束免手持对话"},
             "WINDOW_TOGGLE": {
                 "modifier": "ctrl",
                 "key": "w",
@@ -133,7 +137,6 @@ class ConfigManager:
         },
         "PROACTIVE_OPTIONS": {
             "ENABLED": True,
-            "ACTIVITY_QUIET_MODE": True,
             "GMAIL_ENABLED": True,
             "GMAIL_POLL_SECONDS": 60,
             "SPEAK_HIGH_PRIORITY": True,

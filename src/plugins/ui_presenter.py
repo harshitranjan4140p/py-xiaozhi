@@ -66,7 +66,12 @@ class UiPresenter:
 
     def show_device_state(self, state) -> None:
         if status_text := self.STATE_TEXT_MAP.get(state):
-            self.set_emotion("neutral")
+            state_emotion = {
+                DeviceState.IDLE: "neutral",
+                DeviceState.LISTENING: "listening",
+                DeviceState.SPEAKING: "speaking",
+            }.get(state, "neutral")
+            self.set_emotion(state_emotion)
             self.set_status(status_text, connected=True)
 
     def show_network_error(self) -> None:

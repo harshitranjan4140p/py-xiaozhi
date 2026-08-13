@@ -6,7 +6,8 @@ listen / abort / TTS 回环等应用级会话逻辑。
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+import asyncio
+from typing import TYPE_CHECKING
 
 from src.constants.constants import DeviceState, ListeningMode
 from src.core.event_bus import Events
@@ -26,10 +27,11 @@ class ConversationSession:
 
     def __init__(
         self,
-        state: "StateManager",
-        protocol: "ProtocolManager",
-        plugins: "PluginManager",
-        event_bus: Optional["EventBus"] = None,
+        state: StateManager,
+        protocol: ProtocolManager,
+        plugins: PluginManager,
+        event_bus: EventBus | None = None,
+        conversation_idle_seconds: float | None = None,
     ) -> None:
         self.state = state
         self.protocol = protocol
@@ -38,11 +40,15 @@ class ConversationSession:
         self._aborted = False
         # MCP 工具配置重连等：通道打开后保持 IDLE，不自动进入聆听
         self._keep_idle_on_channel_open = False
+        self._wake_conversation_active = False
+        self._conversation_timeout_task: asyncio.Task | None = None
+        self._conversation_idle_override = conversation_idle_seconds
+        self._tts_active = False
 
     # -------------------------
     # 事件订阅
     # -------------------------
-    def bind_events(self, event_bus: "EventBus") -> None:
+    def bind_events(self, event_bus: EventBus) -> None:
         """订阅协议/状态相关事件（可重复调用，以最后一次为准）."""
         self._event_bus = event_bus
         event_bus.on(Events.AUDIO_CHANNEL_OPENED, self._on_audio_channel_opened)
@@ -68,10 +74,12 @@ class ConversationSession:
         await self.state.set_device_state(DeviceState.LISTENING)
 
     async def _on_audio_channel_closed(self, _=None) -> None:
+        self._end_wake_conversation()
         await self.state.set_device_state(DeviceState.IDLE)
 
     async def _on_network_error(self, error_message: str = None) -> None:
         """网络错误：停止持续监听并复位设备状态到 IDLE."""
+        self._end_wake_conversation()
         self.state.set_keep_listening(False)
         try:
             if not self.state.is_idle():
@@ -97,6 +105,13 @@ class ConversationSession:
                     await self._handle_tts_start()
                 elif state == "stop":
                     await self._handle_tts_stop()
+            elif msg_type == "stt" and str(json_data.get("text") or "").strip():
+                # XiaoZhi occasionally calls web.search with an empty query.
+                # Retain this transcript briefly in memory so it can recover.
+                from src.mcp.tools.web_access import remember_user_request
+
+                remember_user_request(str(json_data.get("text") or ""))
+                self.refresh_conversation_timeout()
 
             await self.plugins.notify_incoming_json(json_data)
 
@@ -104,6 +119,8 @@ class ConversationSession:
             logger.error(f"处理 JSON 消息失败: {e}", exc_info=True)
 
     async def _handle_tts_start(self) -> None:
+        self._tts_active = True
+        self._cancel_conversation_timeout()
         if (
             self.state.keep_listening
             and self.state.listening_mode == ListeningMode.REALTIME
@@ -113,6 +130,7 @@ class ConversationSession:
             await self.state.set_device_state(DeviceState.SPEAKING)
 
     async def _handle_tts_stop(self) -> None:
+        self._tts_active = False
         # 还要继续听的话，尽量先发 listen，再清队列、改状态
         if not self.state.keep_listening:
             await self.state.set_device_state(DeviceState.IDLE)
@@ -139,6 +157,68 @@ class ConversationSession:
             logger.warning(f"清空音频队列失败: {e}", exc_info=True)
 
         await self.state.set_device_state(DeviceState.LISTENING)
+        self.refresh_conversation_timeout()
+
+    def _conversation_idle_seconds(self) -> float:
+        if self._conversation_idle_override is not None:
+            return max(0.05, float(self._conversation_idle_override))
+        try:
+            from src.utils.config_manager import get_config
+
+            configured = float(
+                get_config().get_config(
+                    "WAKE_WORD_OPTIONS.CONVERSATION_IDLE_SECONDS", 30
+                )
+            )
+        except (RuntimeError, TypeError, ValueError):
+            configured = 30
+        return max(10.0, min(configured, 300.0))
+
+    def _cancel_conversation_timeout(self) -> None:
+        task, self._conversation_timeout_task = self._conversation_timeout_task, None
+        if task and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+
+    def refresh_conversation_timeout(self) -> None:
+        """Restart the quiet timer for a wake-started hands-free conversation."""
+        if not self._wake_conversation_active or not self.state.keep_listening:
+            return
+        self._cancel_conversation_timeout()
+        if self._tts_active:
+            return
+        self._conversation_timeout_task = asyncio.create_task(
+            self._expire_after_silence(self._conversation_idle_seconds()),
+            name="conversation:silence-timeout",
+        )
+
+    async def _expire_after_silence(self, delay: float) -> None:
+        try:
+            await asyncio.sleep(delay)
+            if (
+                not self._wake_conversation_active
+                or not self.state.keep_listening
+                or self._tts_active
+            ):
+                return
+            logger.info("对话已安静 %.0f 秒，返回本地唤醒词模式", delay)
+            self._wake_conversation_active = False
+            self.state.set_keep_listening(False)
+            if self.protocol.is_audio_channel_opened():
+                try:
+                    await self.protocol.send_stop_listening()
+                except Exception as exc:
+                    logger.warning("结束安静对话时发送 stop 失败: %s", exc)
+            await self.state.set_device_state(DeviceState.IDLE)
+        except asyncio.CancelledError:
+            pass
+        finally:
+            if self._conversation_timeout_task is asyncio.current_task():
+                self._conversation_timeout_task = None
+
+    def _end_wake_conversation(self) -> None:
+        self._wake_conversation_active = False
+        self._tts_active = False
+        self._cancel_conversation_timeout()
 
     # -------------------------
     # 操作方法
@@ -163,6 +243,7 @@ class ConversationSession:
                 return
             logger.info("MCP 工具配置已更新，正在重连协议…")
             # 打断进行中的听/说语义，避免重连后沿用 keep_listening
+            self._end_wake_conversation()
             self.state.set_keep_listening(False)
             self._aborted = False
             self._keep_idle_on_channel_open = True
@@ -195,9 +276,28 @@ class ConversationSession:
         await self.state.set_device_state(DeviceState.LISTENING)
 
     async def stop_listening(self) -> None:
+        self._end_wake_conversation()
         self.state.set_keep_listening(False)
         await self.protocol.send_stop_listening()
         await self.state.set_device_state(DeviceState.IDLE)
+
+    async def start_wake_word_conversation(self) -> None:
+        """Start natural conversation and return to wake-only after 30s quiet."""
+        ok = await self.connect_protocol()
+        if not ok:
+            return
+
+        mode = (
+            ListeningMode.REALTIME
+            if self.state.aec_enabled
+            else ListeningMode.AUTO_STOP
+        )
+        self._wake_conversation_active = True
+        self.state.set_listening_mode(mode)
+        self.state.set_keep_listening(True)
+        await self.protocol.send_start_listening(mode)
+        await self.state.set_device_state(DeviceState.LISTENING)
+        self.refresh_conversation_timeout()
 
     async def start_listening_manual(self) -> None:
         ok = await self.connect_protocol()

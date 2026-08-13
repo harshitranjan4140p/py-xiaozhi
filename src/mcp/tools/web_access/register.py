@@ -17,7 +17,8 @@ def register_web_tools(add_tool: Callable[[McpTool], None]) -> None:
         McpTool(
             "web.search",
             (
-                "Search the live public internet from the user's PC. Always call this for "
+                "Search the live public internet. Prefer the securely configured Tavily "
+                "search service and automatically fall back to DDGS. Always call this for "
                 "current news, recent events, changing facts, live information, unfamiliar "
                 "topics, or when the user explicitly asks you to search online. Return the "
                 "sources used in your spoken answer. Set search_type to 'news' for news and "
@@ -43,10 +44,11 @@ def register_web_tools(add_tool: Callable[[McpTool], None]) -> None:
         McpTool(
             "web.read_page",
             (
-                "Read the text of a specific public HTTP or HTTPS web page, normally after "
-                "web.search found it. Use this when search snippets do not contain enough "
-                "information. Localhost, private-network addresses, credentials, downloads, "
-                "and oversized pages are blocked for safety."
+                "Read a specific public HTTP or HTTPS page, normally after web.search. When "
+                "Tavily is configured this uses advanced rendered extraction, which can read "
+                "many JavaScript-heavy pages; it falls back to a guarded local text reader. "
+                "Localhost, private-network addresses, credentials, downloads, and oversized "
+                "pages are blocked for safety."
             ),
             PropertyList([Property("url", PropertyType.STRING)]),
             read_web_page,

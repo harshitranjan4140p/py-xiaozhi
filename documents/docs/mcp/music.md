@@ -1,5 +1,10 @@
 # Music Playback Tools
 
+> **Disabled in the current Ren build:** online music search and every
+> `music_player.*` MCP command are not advertised to XiaoZhi Console. The
+> historical material below is retained only as internal reference while a
+> legal, reliable catalogue is evaluated; these examples will not work now.
+
 The music playback tool is a feature-rich MCP music player that supports online search and playback, local music management, lyrics display, and more.
 
 ### Common Use Cases

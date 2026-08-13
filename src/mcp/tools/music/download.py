@@ -7,8 +7,9 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 from urllib.parse import urlparse
 
 import requests
@@ -23,7 +24,6 @@ logger = get_logger()
 # 直链搞不定时，走酷我官方试听
 _KUWO_PLAYURL = "https://wapi.kuwo.cn/api/v1/www/music/playUrl"
 _QUALITY_FALLBACKS = ("320k", "128k")
-
 _SUBPROCESS_KW = (
     {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 )
@@ -306,7 +306,7 @@ class MusicDownloader:
                             if chunk:
                                 f.write(chunk)
                 if temp_path.stat().st_size <= 0:
-                    raise IOError("下载文件为空")
+                    raise OSError("下载文件为空")
                 shutil.move(str(temp_path), str(cache_path))
                 return cache_path
             except (requests.RequestException, OSError) as e:

@@ -10,32 +10,26 @@ Item {
     implicitWidth: 200
     implicitHeight: 200
 
-    // 图片或动画
-    AnimatedImage {
+    // Ren avatar image
+    Image {
         id: image
         anchors.centerIn: parent
         width: Math.min(parent.width, parent.height) * 0.9
         height: width
         source: root.source
         fillMode: Image.PreserveAspectFit
-        visible: root.source.length > 0 && !root.source.startsWith("😊")
-        playing: visible
+        visible: root.source.length > 0
+        smooth: true
+        mipmap: true
     }
 
-    // Emoji 回退
     Text {
         anchors.centerIn: parent
-        text: root.source
-        font.pixelSize: Math.min(parent.width, parent.height) * 0.6
-        visible: root.source.length > 0 && root.source.startsWith("😊")
-    }
-
-    // 占位
-    Text {
-        anchors.centerIn: parent
-        text: "😊"
-        font.pixelSize: Math.min(parent.width, parent.height) * 0.6
+        text: "REN"
+        font.pixelSize: Math.min(parent.width, parent.height) * 0.18
+        font.letterSpacing: 4
+        color: Theme.primaryText
         visible: root.source.length === 0
-        opacity: 0.3
+        opacity: 0.55
     }
 }

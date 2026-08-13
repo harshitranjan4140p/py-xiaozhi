@@ -97,11 +97,13 @@ class WebsocketProtocol(Protocol):
             self._start_connection_monitor()
 
             # 发送客户端hello消息
+            from src.mcp.external_endpoint import external_mcp_is_configured
+
             hello_message = {
                 "type": "hello",
                 "version": 1,
                 "features": {
-                    "mcp": True,
+                    "mcp": not external_mcp_is_configured(),
                 },
                 "transport": "websocket",
                 "audio_params": {

@@ -10,14 +10,16 @@ from typing import Any
 @dataclass(frozen=True)
 class ActivitySnapshot:
     mode: str = "available"
-    reason: str = "No quiet-mode activity detected"
+    reason: str = "No special foreground activity detected"
     foreground_process: str = "unknown"
     foreground_title: str = ""
     microphone_app: str | None = None
 
     @property
     def quiet(self) -> bool:
-        return self.mode in {"call", "game", "media"}
+        # Activity is informational only. It never suppresses listening,
+        # speech, wake words, or proactive alerts.
+        return False
 
     def as_dict(self) -> dict[str, Any]:
         payload = asdict(self)
@@ -42,11 +44,17 @@ class WindowsActivityDetector:
         "valorant.exe",
         "valorant-win64-shipping.exe",
     }
+    _COMMUNICATION_PROCESSES = {
+        "discord.exe",
+        "whatsapp.exe",
+        "whatsapp.root.exe",
+    }
+    _COMMUNICATION_TITLES = ("discord", "whatsapp")
     _CALL_APPS = ("discord", "zoom", "teams", "skype")
 
     def snapshot(self) -> ActivitySnapshot:
         if os.name != "nt":
-            return ActivitySnapshot(reason="Activity quiet mode is currently Windows-only")
+            return ActivitySnapshot(reason="Activity classification is currently Windows-only")
 
         process, title = self._foreground()
         folded_process = process.casefold()
@@ -76,6 +84,16 @@ class WindowsActivityDetector:
             return ActivitySnapshot(
                 mode="media",
                 reason="A media page is in the foreground",
+                foreground_process=process,
+                foreground_title=title,
+            )
+
+        if folded_process in self._COMMUNICATION_PROCESSES or any(
+            marker in folded_title for marker in self._COMMUNICATION_TITLES
+        ):
+            return ActivitySnapshot(
+                mode="communication",
+                reason="Discord or WhatsApp is in the foreground",
                 foreground_process=process,
                 foreground_title=title,
             )

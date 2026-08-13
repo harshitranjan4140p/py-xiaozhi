@@ -23,8 +23,7 @@ AppWindow {
         { name: "Wake Word", component: "WakeWordTab.qml" },
         { name: "Camera", component: "CameraTab.qml" },
         { name: "Audio", component: "AudioDeviceTab.qml" },
-        { name: "Shortcuts", component: "ShortcutsTab.qml" },
-        { name: "Music", component: "MusicTab.qml" }
+        { name: "Shortcuts", component: "ShortcutsTab.qml" }
     ]
 
     // 直接使用 ColumnLayout，不需要额外的 Rectangle 层
@@ -153,8 +152,6 @@ AppWindow {
                             // 快捷键
                             ShortcutsTab {}
 
-                            // 音乐
-                            MusicTab {}
                         }
                     }
                 }

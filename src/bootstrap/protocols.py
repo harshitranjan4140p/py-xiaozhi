@@ -3,7 +3,8 @@
 定义插件、窗口与核心服务之间的契约，实现松耦合。
 """
 
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from src.constants.constants import DeviceState, ListeningMode
@@ -80,6 +81,14 @@ class PluginCommands(Protocol):
         """
         开始监听.
         """
+        ...
+
+    async def start_wake_word_conversation(self) -> None:
+        """Open a hands-free conversation that expires after quiet time."""
+        ...
+
+    def refresh_conversation_timeout(self) -> None:
+        """Record local speech/wake activity in the active conversation."""
         ...
 
     async def stop_listening(self) -> None:

@@ -25,9 +25,9 @@ class MainModel(BaseModel):
         self._emotion_url = ""
         self._status_text = ""
         self._connected = False
-        self._auto_mode = False
-        self._mode_text = "Push to talk"
-        self._button_text = "Hold to talk"
+        self._auto_mode = True
+        self._mode_text = "Conversational"
+        self._button_text = "Start conversation"
 
     # ========== Properties ==========
 
@@ -94,11 +94,11 @@ class MainModel(BaseModel):
             self.connectedChanged.emit()
 
     def set_auto_mode(self, auto: bool):
-        # 默认按钮文案；对话进行中会再被 Session 改成「停止对话」
-        if self._auto_mode != auto:
-            self._auto_mode = auto
-            self._mode_text = "Continuous mode" if auto else "Push to talk"
-            self._button_text = "Start continuous" if auto else "Hold to talk"
+        # Kept for ViewPort compatibility; hold-to-talk mode was removed.
+        if not self._auto_mode:
+            self._auto_mode = True
+            self._mode_text = "Conversational"
+            self._button_text = "Start conversation"
             self.autoModeChanged.emit()
             self.modeTextChanged.emit()
             self.buttonTextChanged.emit()

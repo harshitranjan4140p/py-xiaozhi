@@ -79,7 +79,7 @@ ScrollView {
                 spacing: Theme.spacingMd
 
                 Text {
-                    text: "Push to Talk"
+                    text: "Conversation Toggle"
                     font.pixelSize: Theme.fontSizeSm
                     color: Theme.textPrimary
                     Layout.preferredWidth: 80
@@ -121,7 +121,7 @@ ScrollView {
 
                 Text {
                     Layout.fillWidth: true
-                    text: "Hold to record"
+                    text: "Start or end a hands-free conversation"
                     font.pixelSize: Theme.fontSizeSm
                     color: Theme.textPlaceholder
                 }
@@ -289,7 +289,7 @@ ScrollView {
 
                 Text {
                     Layout.fillWidth: true
-                    text: "Switch between manual and automatic modes"
+                    text: "Start or end the same hands-free conversation"
                     font.pixelSize: Theme.fontSizeSm
                     color: Theme.textPlaceholder
                 }

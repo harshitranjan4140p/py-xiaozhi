@@ -62,6 +62,12 @@ class PluginCommandsAdapter:
     async def start_listening(self, mode: ListeningMode) -> None:
         await self._container.session.start_listening(mode)
 
+    async def start_wake_word_conversation(self) -> None:
+        await self._container.session.start_wake_word_conversation()
+
+    def refresh_conversation_timeout(self) -> None:
+        self._container.session.refresh_conversation_timeout()
+
     async def stop_listening(self) -> None:
         await self._container.session.stop_listening()
 

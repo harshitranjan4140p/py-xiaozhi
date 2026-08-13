@@ -39,8 +39,10 @@ class Events:
     # 请求重新枚举音频设备（设置页刷新；需先停流再 PortAudio reinit）
     # payload: 可选 asyncio.Future，完成时 set_result(list|dict|None)
     AUDIO_DEVICES_REFRESH_REQUEST = "audio_devices_refresh_request"
-    # Explicit local wake word; quiet mode grants a short conversation override.
+    # Explicit local wake word.
     USER_WAKE_WORD = "user_wake_word"
+    # A local button, hotkey, text entry, or wake word requested a conversation.
+    USER_CONVERSATION_REQUEST = "user_conversation_request"
 
     # 应用生命周期
     APP_SHUTDOWN = "app_shutdown"
@@ -57,11 +59,11 @@ class Events:
     MUSIC_RESUME_REQUEST = "music_resume_request"  # 请求恢复
 
     # UI 操作（界面 → 插件）
-    UI_BUTTON_PRESS = "ui_button_press"  # 手动：按下
-    UI_BUTTON_RELEASE = "ui_button_release"  # 手动：松开
-    UI_MANUAL_TOGGLE = "ui_manual_toggle"  # 手动：点一下开始/结束录音
-    UI_AUTO_TOGGLE = "ui_auto_toggle"  # 切自动/手动
-    UI_AUTO_START = "ui_auto_start"  # 自动：开始/停止对话
+    UI_BUTTON_PRESS = "ui_button_press"  # 兼容旧界面：切换对话
+    UI_BUTTON_RELEASE = "ui_button_release"  # 兼容旧界面：无操作
+    UI_MANUAL_TOGGLE = "ui_manual_toggle"  # 兼容旧快捷键：切换对话
+    UI_AUTO_TOGGLE = "ui_auto_toggle"  # 兼容旧模式键：切换对话
+    UI_AUTO_START = "ui_auto_start"  # 开始/停止免手持对话
     UI_ABORT_REQUEST = "ui_abort_request"  # 打断
     UI_SEND_TEXT = "ui_send_text"  # 发文本
     UI_QUIT_REQUEST = "ui_quit_request"  # 退出

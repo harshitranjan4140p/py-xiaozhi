@@ -5,6 +5,7 @@ Reference: https://modelcontextprotocol.io/specification/2024-11-05
 
 import json
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
 
 from src.constants.system import SystemConstants
@@ -26,6 +27,9 @@ class McpServer:
 
         self.tools: list[McpTool] = []
         self._send_callback: Callable | None = None
+        self._request_send_callback: ContextVar[Callable | None] = ContextVar(
+            "mcp_request_send_callback", default=None
+        )
         self._camera = None
         self._timer_service = TimerService()
         # 外挂插件 tool_name -> plugin_id
@@ -50,9 +54,7 @@ class McpServer:
         self._camera = None
         self._timer_service.shutdown()
 
-    def add_tool(
-        self, tool: McpTool | tuple[str, str, PropertyList, Callable]
-    ):
+    def add_tool(self, tool: McpTool | tuple[str, str, PropertyList, Callable]):
         """
         添加工具.
         """
@@ -129,6 +131,8 @@ class McpServer:
         self.tools.clear()
 
         from src.mcp.tools.app import register_app_tools
+        from src.mcp.tools.calendar import register_calendar_tools
+        from src.mcp.tools.codex_cli import register_codex_tools
         from src.mcp.tools.gmail import register_gmail_tools
         from src.mcp.tools.pc_access import register_pc_tools
         from src.mcp.tools.time_tools import register_time_tools
@@ -140,17 +144,16 @@ class McpServer:
         # MCP implementations are imperfect about following pagination, and
         # these small, high-value tools should always be advertised first.
         register_time_tools(self.add_tool, self._timer_service)
+        # XiaoZhi Console currently consumes only the first tools/list page.
+        # Put web and Gmail before the larger, secondary awareness groups.
         register_web_tools(self.add_tool)
+        register_gmail_tools(self.add_tool)
         register_weather_tools(self.add_tool)
         register_pc_tools(self.add_tool)
-        register_gmail_tools(self.add_tool)
         register_volume_tools(self.add_tool, volume_controller)
         register_app_tools(self.add_tool)
-
-        if music_player is not None:
-            from src.mcp.tools.music import register_music_tools
-
-            register_music_tools(self.add_tool, music_player)
+        register_calendar_tools(self.add_tool)
+        register_codex_tools(self.add_tool)
 
         # 外挂：用户目录插件包（自带 lib/），失败隔离
         try:
@@ -177,20 +180,23 @@ class McpServer:
         # 恢复原有工具
         self.tools.extend(original_tools)
 
-    async def parse_message(self, message: str | dict[str, Any]):
+    async def parse_message(
+        self,
+        message: str | dict[str, Any],
+        send_callback: Callable | None = None,
+    ):
         """
         解析MCP消息.
         """
         request_id = None
+        callback_token = None
+        if send_callback is not None:
+            callback_token = self._request_send_callback.set(send_callback)
         try:
             if isinstance(message, str):
                 data = json.loads(message)
             else:
                 data = message
-
-            logger.info(
-                f"[MCP] 解析消息: {json.dumps(data, ensure_ascii=False, indent=2)}"
-            )
 
             # 检查JSONRPC版本
             if data.get("jsonrpc") != "2.0":
@@ -214,12 +220,15 @@ class McpServer:
                 logger.error(f"Invalid id for method: {method}")
                 return
 
-            logger.info(
-                f"[MCP] 处理方法: {method}, ID: {request_id}, 参数: {params}"
-            )
+            logger.info(f"[MCP] 处理方法: {method}, ID: {request_id}")
 
             # 处理不同的方法
-            if method == "initialize":
+            if method == "ping":
+                # MCP clients use this request as a liveness heartbeat.  A
+                # successful empty response keeps the remote XiaoZhi endpoint
+                # connected instead of forcing repeated reconnects.
+                await self._reply_result(request_id, {})
+            elif method == "initialize":
                 await self._handle_initialize(request_id, params)
             elif method == "tools/list":
                 await self._handle_tools_list(request_id, params)
@@ -227,18 +236,17 @@ class McpServer:
                 await self._handle_tool_call(request_id, params)
             else:
                 logger.error(f"Method not implemented: {method}")
-                await self._reply_error(
-                    request_id, f"Method not implemented: {method}"
-                )
+                await self._reply_error(request_id, f"Method not implemented: {method}")
 
         except Exception as e:
             logger.error(f"Error parsing MCP message: {e}", exc_info=True)
             if request_id is not None:
                 await self._reply_error(request_id, str(e))
+        finally:
+            if callback_token is not None:
+                self._request_send_callback.reset(callback_token)
 
-    async def _handle_initialize(
-        self, request_id: int, params: dict[str, Any]
-    ):
+    async def _handle_initialize(self, request_id: int, params: dict[str, Any]):
         """
         处理初始化请求.
         """
@@ -275,9 +283,7 @@ class McpServer:
             if tool.name not in disabled:
                 yield tool
 
-    async def _handle_tools_list(
-        self, request_id: int, params: dict[str, Any]
-    ):
+    async def _handle_tools_list(self, request_id: int, params: dict[str, Any]):
         """
         处理工具列表请求（已按 MCP_TOOLS.DISABLED 过滤）.
         """
@@ -314,15 +320,11 @@ class McpServer:
 
         await self._reply_result(request_id, result)
 
-    async def _handle_tool_call(
-        self, request_id: int, params: dict[str, Any]
-    ):
+    async def _handle_tool_call(self, request_id: int, params: dict[str, Any]):
         """
         处理工具调用请求.
         """
-        logger.info(
-            f"[MCP] 收到工具调用请求! ID={request_id}, 参数={params}"
-        )
+        logger.info(f"[MCP] 收到工具调用请求! ID={request_id}, 参数={params}")
 
         tool_name = params.get("name")
         if not tool_name:
@@ -332,9 +334,7 @@ class McpServer:
         logger.info(f"[MCP] 尝试调用工具: {tool_name}")
 
         if tool_name in self._disabled_tool_names():
-            await self._reply_error(
-                request_id, f"Tool disabled: {tool_name}"
-            )
+            await self._reply_error(request_id, f"Tool disabled: {tool_name}")
             return
 
         # 查找工具
@@ -345,9 +345,7 @@ class McpServer:
                 break
 
         if not tool:
-            await self._reply_error(
-                request_id, f"Unknown tool: {tool_name}"
-            )
+            await self._reply_error(request_id, f"Unknown tool: {tool_name}")
             return
 
         # 获取参数
@@ -369,9 +367,7 @@ class McpServer:
                 logger.info(f"[MCP] 工具 {tool_name} 执行成功，结果: {result}")
             await self._reply_result(request_id, json.loads(result))
         except Exception as e:
-            logger.error(
-                f"[MCP] 工具 {tool_name} 执行失败: {e}", exc_info=True
-            )
+            logger.error(f"[MCP] 工具 {tool_name} 执行失败: {e}", exc_info=True)
             await self._reply_error(request_id, str(e))
 
     async def _parse_capabilities(self, capabilities):
@@ -405,12 +401,11 @@ class McpServer:
         }
 
         result_len = len(json.dumps(result))
-        logger.info(
-            f"[MCP] 发送成功响应: ID={request_id}, 结果长度={result_len}"
-        )
+        logger.info(f"[MCP] 发送成功响应: ID={request_id}, 结果长度={result_len}")
 
-        if self._send_callback:
-            await self._send_callback(json.dumps(payload))
+        callback = self._request_send_callback.get() or self._send_callback
+        if callback:
+            await callback(json.dumps(payload))
         else:
             logger.error("[MCP] 发送回调未设置!")
 
@@ -424,9 +419,8 @@ class McpServer:
             "error": {"code": -32603, "message": message},
         }
 
-        logger.error(
-            f"[MCP] 发送错误响应: ID={request_id}, 错误={message}"
-        )
+        logger.error(f"[MCP] 发送错误响应: ID={request_id}, 错误={message}")
 
-        if self._send_callback:
-            await self._send_callback(json.dumps(payload))
+        callback = self._request_send_callback.get() or self._send_callback
+        if callback:
+            await callback(json.dumps(payload))

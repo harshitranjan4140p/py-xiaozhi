@@ -1,6 +1,7 @@
 """音乐 MCP 工具：由容器注入的 MusicPlayer 注册，不使用全局 get_instance."""
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from src.logging import get_logger
 from src.mcp.tooling import McpTool, Property, PropertyList, PropertyType
@@ -11,14 +12,12 @@ logger = get_logger()
 
 
 def register_music_tools(
-    add_tool: Callable[[McpTool], None], player: MusicPlayer
+    add_tool: Callable[[McpTool], None],
+    player: MusicPlayer,
+    *,
+    include_names: set[str] | None = None,
 ) -> None:
     """向 McpServer 注册音乐工具（闭包持有容器注入的 player）."""
-
-    async def search_and_play(args: dict[str, Any]) -> str:
-        song_name = (args or {}).get("song_name", "")
-        result = await player.search_and_play(song_name)
-        return result.get("message", "搜索播放完成")
 
     async def pause(args: dict[str, Any]) -> str:
         # MCP 工具侧默认 manual；TTS 暂停走 EventBus 不经此工具
@@ -71,16 +70,6 @@ def register_music_tools(
         return result.get("message", "获取本地歌单失败")
 
     tools: list[McpTool] = [
-        McpTool(
-            "music_player.search_and_play",
-            (
-                "搜索并播放指定的歌曲。根据歌名在线搜索歌曲并自动开始播放。"
-                "如果已有音乐在播放，会自动停止当前音乐并播放新歌曲。"
-                "用于播放用户请求的特定歌曲，例如'播放周杰伦的稻香'、'听一下孤勇者'。"
-            ),
-            PropertyList([Property("song_name", PropertyType.STRING)]),
-            search_and_play,
-        ),
         McpTool(
             "music_player.pause",
             (
@@ -157,8 +146,7 @@ def register_music_tools(
                 "获取本地音乐歌单。显示所有已下载并缓存的歌曲。"
                 "返回格式：'歌名 - 歌手'，例如'菊花台 - 周杰伦'。"
                 "用于用户询问'我有哪些歌'、'本地歌曲列表'、'缓存了什么音乐'等场景。"
-                "注意：播放列表中的歌曲时，只需使用歌名调用 search_and_play，"
-                "例如列表显示'菊花台 - 周杰伦'，调用 search_and_play(song_name='菊花台') 即可。"
+                "在线目录搜索已停用；此工具只列出已有的本地文件。"
             ),
             PropertyList(
                 [Property("force_refresh", PropertyType.BOOLEAN, default_value=False)]
@@ -167,6 +155,9 @@ def register_music_tools(
         ),
     ]
 
-    for tool in tools:
+    selected = [
+        tool for tool in tools if include_names is None or tool.name in include_names
+    ]
+    for tool in selected:
         add_tool(tool)
-    logger.info("已注册 %d 个音乐 MCP 工具（容器注入 MusicPlayer）", len(tools))
+    logger.info("已注册 %d 个音乐 MCP 工具（容器注入 MusicPlayer）", len(selected))

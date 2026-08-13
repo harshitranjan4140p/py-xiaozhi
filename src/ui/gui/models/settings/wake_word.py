@@ -111,8 +111,20 @@ class SettingsWakeWordMixin:
             keywords_dir.mkdir(parents=True, exist_ok=True)
             keywords_path = keywords_dir / f"{lang}_keywords.txt"
 
+            content = keyword_line + "\n"
+            ren_aliases = {"ren", "wren", "ran", "run", "rain", "rin"}
+            if lang == "en" and self._wake_word.strip().casefold() in ren_aliases:
+                # Ren intentionally uses a small fuzzy profile. Preserve it
+                # when Settings is saved instead of collapsing back to one
+                # exact pronunciation.
+                from src.utils.resource_finder import get_app_root
+
+                profile = get_app_root() / "models" / "en" / "keywords.txt"
+                if profile.is_file():
+                    content = profile.read_text(encoding="utf-8").rstrip() + "\n"
+
             with open(keywords_path, "w", encoding="utf-8") as f:
-                f.write(keyword_line + "\n")
+                f.write(content)
 
             logger.info(f"唤醒词已保存: {self._wake_word} -> {keywords_path}")
             self.statusMessage.emit(f"Wake word saved ({lang.upper()}).")

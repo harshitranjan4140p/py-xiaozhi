@@ -3,7 +3,7 @@
 检测唤醒词并触发对话。
 """
 
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 from src.constants.constants import AbortReason
 from src.logging import get_logger
@@ -76,7 +76,7 @@ class WakeWordPlugin(Plugin):
         if detector:
             pool.register("wake_word.detector", detector.shutdown)
 
-    async def reload_model(self, model_path: Optional[str] = None) -> bool:
+    async def reload_model(self, model_path: str | None = None) -> bool:
         """热重载唤醒词模型.
 
         Args:
@@ -103,21 +103,19 @@ class WakeWordPlugin(Plugin):
             from src.core.event_bus import Events
 
             await self._ctx.event_bus.emit(Events.USER_WAKE_WORD, str(wake_word))
+            if self._ctx.is_keep_listening():
+                # During an open conversation the cloud ASR already receives
+                # speech and handles natural barge-in. A local fuzzy wake match
+                # should only extend the window, not restart the protocol.
+                self._cmd.refresh_conversation_timeout()
+                return
+
             if self._ctx.is_speaking():
                 await self._cmd.abort_speaking(AbortReason.WAKE_WORD_DETECTED)
                 if self._audio_plugin and self._audio_plugin.codec:
                     await self._audio_plugin.codec.clear_audio_queue()
-            else:
-                # 启动自动对话
-                await self._cmd.connect_protocol()
-                from src.constants.constants import ListeningMode
 
-                mode = (
-                    ListeningMode.REALTIME
-                    if self._ctx.get_config().get_config("AEC_OPTIONS.ENABLED", True)
-                    else ListeningMode.AUTO_STOP
-                )
-                await self._cmd.start_listening(mode)
+            await self._cmd.start_wake_word_conversation()
         except Exception as e:
             logger.error(f"处理唤醒词检测失败: {e}", exc_info=True)
 

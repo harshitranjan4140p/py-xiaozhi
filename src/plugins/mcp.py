@@ -3,9 +3,10 @@
 管理 MCP 工具和消息处理。McpServer / MusicPlayer 必须由容器注入。
 """
 
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from src.logging import get_logger
+from src.mcp.external_endpoint import ExternalMcpEndpointBridge
 from src.mcp.mcp_server import McpServer
 from src.plugins.base import Plugin
 
@@ -22,8 +23,8 @@ class McpPlugin(Plugin):
 
     def __init__(
         self,
-        server: Optional[McpServer] = None,
-        music_player: Optional["MusicPlayer"] = None,
+        server: McpServer | None = None,
+        music_player: "MusicPlayer | None" = None,
     ) -> None:
         super().__init__()
         if server is None:
@@ -32,6 +33,7 @@ class McpPlugin(Plugin):
             raise ValueError("McpPlugin 需要容器注入的 MusicPlayer")
         self._server: McpServer = server
         self._music_player = music_player
+        self._external_endpoint = ExternalMcpEndpointBridge(server)
 
     async def setup(self, ctx: "PluginContext", cmd: "PluginCommands") -> None:
         await super().setup(ctx, cmd)
@@ -64,6 +66,14 @@ class McpPlugin(Plugin):
         except Exception as e:
             logger.warning(f"设置 MusicPlayer EventBus 失败: {e}", exc_info=True)
 
+    async def start(self) -> None:
+        await super().start()
+        await self._external_endpoint.start()
+
+    async def stop(self) -> None:
+        await self._external_endpoint.stop()
+        await super().stop()
+
     async def on_incoming_json(self, message: Any) -> None:
         if not isinstance(message, dict):
             return
@@ -92,3 +102,4 @@ class McpPlugin(Plugin):
                 logger.debug(f"MCP shutdown 清理失败: {e}", exc_info=True)
 
         pool.register("mcp.server", _mcp_cleanup)
+        pool.register("mcp.external_endpoint", self._external_endpoint.stop)

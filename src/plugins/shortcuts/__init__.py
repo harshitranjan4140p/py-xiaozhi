@@ -7,7 +7,7 @@
 
 import asyncio
 import sys
-from typing import TYPE_CHECKING, Callable, Dict, Optional
+from typing import TYPE_CHECKING
 
 from src.constants.constants import AbortReason
 from src.logging import get_logger
@@ -25,8 +25,8 @@ __all__ = ["ShortcutBackend", "ShortcutConfig", "ShortcutsPlugin", "create_backe
 
 
 def create_backend(
-    loop: Optional[asyncio.AbstractEventLoop] = None,
-) -> Optional[ShortcutBackend]:
+    loop: asyncio.AbstractEventLoop | None = None,
+) -> ShortcutBackend | None:
     """创建适合当前平台的快捷键后端.
 
     Args:
@@ -74,15 +74,9 @@ class _CmdAdapter:
 
     async def toggle_chat_state(self):
         try:
-            await self._cmd.connect_protocol()
-            from src.constants.constants import ListeningMode
+            from src.core.event_bus import Events
 
-            mode = (
-                ListeningMode.REALTIME
-                if self._ctx.get_config().get_config("AEC_OPTIONS.ENABLED", True)
-                else ListeningMode.AUTO_STOP
-            )
-            await self._cmd.start_listening(mode)
+            await self._ctx.event_bus.emit(Events.UI_AUTO_START)
         except Exception as e:
             logger.error(f"切换对话状态失败: {e}", exc_info=True)
 
@@ -108,12 +102,12 @@ class ShortcutsPlugin(Plugin):
 
     def __init__(self) -> None:
         super().__init__()
-        self._backend: Optional[ShortcutBackend] = None
-        self._adapter: Optional[_CmdAdapter] = None
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._backend: ShortcutBackend | None = None
+        self._adapter: _CmdAdapter | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._event_bus = None
         self._config = get_config()
-        self._shortcuts_config: Dict = {}
+        self._shortcuts_config: dict = {}
         self._enabled = True
 
     async def setup(self, ctx: "PluginContext", cmd: "PluginCommands") -> None:
@@ -195,14 +189,14 @@ class ShortcutsPlugin(Plugin):
             self._backend.register(name, config, handler)
 
     def _handle_manual_press(self) -> None:
-        """处理手动按键快捷键 - 使用 UI_MANUAL_TOGGLE 事件."""
+        """Legacy hotkey now toggles the hands-free conversation."""
         if not self._event_bus or not self._loop:
             return
 
         from src.core.event_bus import Events
 
         asyncio.run_coroutine_threadsafe(
-            self._event_bus.emit(Events.UI_MANUAL_TOGGLE), self._loop
+            self._event_bus.emit(Events.UI_AUTO_START), self._loop
         )
 
     def _handle_auto_toggle(self) -> None:
@@ -210,9 +204,7 @@ class ShortcutsPlugin(Plugin):
         if not self._adapter or not self._loop:
             return
 
-        asyncio.run_coroutine_threadsafe(
-            self._adapter.toggle_chat_state(), self._loop
-        )
+        asyncio.run_coroutine_threadsafe(self._adapter.toggle_chat_state(), self._loop)
 
     def _handle_abort(self) -> None:
         """处理中断快捷键."""
@@ -224,14 +216,14 @@ class ShortcutsPlugin(Plugin):
         )
 
     def _handle_mode_toggle(self) -> None:
-        """处理模式切换快捷键."""
+        """Legacy mode hotkey now toggles the hands-free conversation."""
         if not self._event_bus or not self._loop:
             return
 
         from src.core.event_bus import Events
 
         asyncio.run_coroutine_threadsafe(
-            self._event_bus.emit(Events.UI_AUTO_TOGGLE), self._loop
+            self._event_bus.emit(Events.UI_AUTO_START), self._loop
         )
 
     def _handle_window_toggle(self) -> None:

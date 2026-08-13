@@ -21,7 +21,6 @@ from .config import load_music_config
 from .download import MusicDownloader
 from .local_library import LocalLibrary
 from .lyrics import fetch_kuwo_lyrics, format_lyric_display, lyric_at
-from .online_search import search_song
 from .playback import PlaybackDeps, PlaybackEngine
 
 logger = get_logger()
@@ -187,36 +186,6 @@ class MusicPlayer:
         except Exception as e:
             logger.error(f"播放本地音乐失败: {e}", exc_info=True)
             return {"status": "error", "message": f"播放失败: {str(e)}"}
-
-    async def search_and_play(self, song_name: str) -> dict:
-        eng = self._engine
-        try:
-            self.prepare_for_io()
-            hit = await search_song(song_name, self.config)
-            if hit is None:
-                return {"status": "error", "message": f"未找到歌曲: {song_name}"}
-
-            eng.current_song = hit.display_name
-            eng.song_id = hit.song_id
-            eng.total_duration = hit.duration
-            self.current_url = hit.api_url
-            await self._fetch_lyrics(hit.song_id)
-
-            success = await eng.play_url(hit.api_url)
-            if success:
-                return {
-                    "status": "success",
-                    "message": f"正在播放: {eng.current_song}",
-                    "song": eng.current_song,
-                    "duration": self._format_time(eng.total_duration),
-                    "total_seconds": eng.total_duration,
-                }
-
-            detail = self._downloader.last_error or "未知原因"
-            return {"status": "error", "message": f"播放失败: {detail}"}
-        except Exception as e:
-            logger.error(f"搜索播放失败: {e}", exc_info=True)
-            return {"status": "error", "message": f"操作失败: {str(e)}"}
 
     async def get_lyrics(self) -> dict:
         if not self.lyrics:

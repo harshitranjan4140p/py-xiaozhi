@@ -10,19 +10,24 @@ The active wake identity is **Ren**, not Jarvis. Supported phrases are:
 - Hey Ren
 - Hi Ren
 - Hello Ren
-- Acoustic fallbacks for “Ran” and “Wren”
+- Wren, Ran, Run, Rain, and Rin
+- Hey Wren, Hey Ran, Hey Run, and Okay Ren
+- Hey, Hey there, Ok Ren, Yo Ren, Ren please, Excuse me Ren, Hey assistant,
+  Hello there Ren, and Are you there Ren
 
 The short one-word variants use stricter thresholds to reduce accidental wakes.
 
-## Activity-aware quiet mode
+## PC activity awareness (informational only)
 
-Ren reads Windows application metadata; it does not take screenshots for quiet mode.
+Ren can read Windows application metadata without taking screenshots.
 
-- Valorant in the foreground: conversation is stopped and proactive speech is queued.
-- YouTube or another supported media site in the foreground: Ren stays quiet.
-- Discord, Teams, Zoom, or Skype actively using the microphone: Ren stays quiet.
-- Saying a Ren wake phrase is explicit permission to converse for two minutes, even in quiet mode.
-- High-priority email alerts wait until quiet mode ends.
+- Ren can report the foreground process, active window, game/media category,
+  and whether a supported call app is using the microphone.
+- This information never silences Ren. Valorant, YouTube, Discord, WhatsApp,
+  and calls no longer block wake words, conversation, or proactive alerts.
+- One wake phrase opens a hands-free conversation. You can continue talking and
+  interrupt naturally without repeating it. After 30 quiet seconds, microphone
+  streaming stops and the local wake detector waits for the next wake phrase.
 
 Ask “Ren, what am I doing on my PC?” to let the cloud assistant call the local `self.system.activity_context` tool.
 
@@ -51,7 +56,6 @@ Advanced options are in the user configuration under `PROACTIVE_OPTIONS`:
 ```json
 {
   "ENABLED": true,
-  "ACTIVITY_QUIET_MODE": true,
   "GMAIL_ENABLED": true,
   "GMAIL_POLL_SECONDS": 60,
   "SPEAK_HIGH_PRIORITY": true
@@ -62,8 +66,14 @@ The Gmail poll interval is clamped between 30 seconds and 15 minutes. Restart Re
 
 ## Quick test
 
-1. Say “Hey Ren” and confirm the conversation opens.
-2. Focus a YouTube tab. Ren should show quiet mode and not start a conversation from ordinary speech.
-3. Say “Hey Ren” while the YouTube tab remains focused. This explicitly overrides quiet mode.
-4. Join a Discord voice channel. Windows microphone use should activate call quiet mode.
-5. Send one account an email with “Urgent: action required today” in the subject. When available, Ren should announce it within about one minute.
+1. Say “Hey Ren”, wait for listening, and ask one question.
+2. Reply normally after the answer without repeating Ren. Interrupt Ren while it
+   speaks and confirm it handles the new sentence.
+3. Wait at least 30 quiet seconds, then speak without a wake phrase and confirm
+   no new conversation opens.
+4. Focus YouTube, Valorant, or Discord and say a wake phrase. Conversation must
+   still start normally; there is no activity quiet mode.
+5. Ask “What am I doing on my PC?” and confirm activity is reported without
+   muting the assistant.
+6. Send one account an email with “Urgent: action required today” in the subject.
+   Ren should announce it within about one minute when it is not already speaking.

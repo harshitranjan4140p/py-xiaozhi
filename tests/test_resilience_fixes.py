@@ -256,7 +256,8 @@ def test_music_tools_register_with_injected_player():
     register_music_tools(server.add_tool, owned)
 
     names = {t.name for t in server.tools}
-    assert "music_player.search_and_play" in names
+    assert "music_player.pause" in names
+    assert "music_player.search_and_play" not in names
     assert "music_player.stop" in names
 
     # 源码层：不再导出全局 get/bind
@@ -909,8 +910,8 @@ async def test_ui_plugin_routes_music_to_music_line():
 
 
 @pytest.mark.asyncio
-async def test_session_actions_owns_auto_mode():
-    """模式由 Session 改，界面只跟着 set_auto_mode."""
+async def test_session_actions_is_always_conversational():
+    """Hold-to-talk is gone; legacy mode actions toggle one hands-free session."""
     from src.plugins.ui_presenter import UiPresenter
     from src.plugins.ui_session import SessionActions
 
@@ -928,6 +929,9 @@ async def test_session_actions_owns_auto_mode():
             pass
 
         async def start_listening(self, mode):
+            pass
+
+        async def start_wake_word_conversation(self):
             pass
 
         async def stop_listening(self):
@@ -951,14 +955,12 @@ async def test_session_actions_owns_auto_mode():
     presenter = UiPresenter(vp)
     session = SessionActions(_Ctx(), _Cmd(), presenter)
 
-    assert session.auto_mode is False
+    assert session.auto_mode is True
     await session.auto_toggle()
     assert session.auto_mode is True
-    assert vp.auto_modes == [True]
-    assert vp.is_auto_mode() is True
     await session.auto_toggle()
-    assert session.auto_mode is False
-    assert vp.auto_modes == [True, False]
+    assert session.auto_mode is True
+    assert vp.auto_modes == []
 
 
 @pytest.mark.asyncio
@@ -976,8 +978,8 @@ async def test_auto_session_button_start_stop():
         async def connect_protocol(self):
             return True
 
-        async def start_listening(self, mode):
-            starts.append(mode)
+        async def start_wake_word_conversation(self):
+            starts.append("hands_free")
             listening["v"] = True
 
         async def stop_listening(self):
@@ -1007,23 +1009,20 @@ async def test_auto_session_button_start_stop():
 
     vp = _FakeViewport()
     session = SessionActions(_Ctx(), _Cmd(), UiPresenter(vp))
-    session._auto_mode = True
-
     await session.auto_session_toggle()
     assert session.auto_session_active is True
-    assert vp.buttons[-1] == "Stop continuous"
+    assert vp.buttons[-1] == "End conversation"
     assert starts
 
     await session.auto_session_toggle()
     assert session.auto_session_active is False
-    assert vp.buttons[-1] == "Start continuous"
+    assert vp.buttons[-1] == "Start conversation"
     assert "stop" in stops
 
 
 @pytest.mark.asyncio
-async def test_send_text_from_idle_starts_listen_then_detect():
-    """空闲发文本要先 listen 再 detect."""
-    from src.constants.constants import ListeningMode
+async def test_send_text_from_idle_starts_hands_free_then_detect():
+    """Idle text starts the same timed hands-free session before detect."""
     from src.plugins.ui_presenter import UiPresenter
     from src.plugins.ui_session import SessionActions
 
@@ -1035,8 +1034,8 @@ async def test_send_text_from_idle_starts_listen_then_detect():
             order.append("connect")
             return True
 
-        async def start_listening(self, mode):
-            order.append(("listen", mode))
+        async def start_wake_word_conversation(self):
+            order.append("hands_free")
             listening["v"] = True
 
         async def send_wake_word_detected(self, text):
@@ -1060,10 +1059,9 @@ async def test_send_text_from_idle_starts_listen_then_detect():
             return C()
 
     session = SessionActions(_Ctx(), _Cmd(), UiPresenter(_FakeViewport()))
-    # 手动模式空闲发文本
     await session.send_text("播放歌曲")
     assert order[0] == "connect"
-    assert order[1] == ("listen", ListeningMode.MANUAL)
+    assert order[1] == "hands_free"
     assert order[2] == ("detect", "播放歌曲")
 
     # 已在 listening 时不再重复 start

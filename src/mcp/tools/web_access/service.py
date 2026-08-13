@@ -7,6 +7,7 @@ import ipaddress
 import json
 import re
 import socket
+import time
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -25,6 +26,32 @@ _ALLOWED_CONTENT_TYPES = (
     "application/xml",
     "application/xhtml+xml",
 )
+
+# XiaoZhi occasionally emits an empty ``query`` even though the immediately
+# preceding STT message contains the user's complete request. Keep only that
+# short-lived transcript in memory so the web tool can recover instead of
+# returning a hard error. Nothing is persisted to disk.
+_recent_user_request = ""
+_recent_user_request_at = 0.0
+_RECENT_REQUEST_TTL_SECONDS = 45.0
+
+
+def remember_user_request(text: str) -> None:
+    """Remember a recent spoken request for malformed empty-query recovery."""
+    global _recent_user_request, _recent_user_request_at
+    clean = " ".join(str(text or "").split()).strip()
+    if clean:
+        _recent_user_request = clean[:600]
+        _recent_user_request_at = time.monotonic()
+
+
+def _recent_search_query() -> str:
+    if (
+        _recent_user_request
+        and time.monotonic() - _recent_user_request_at <= _RECENT_REQUEST_TTL_SECONDS
+    ):
+        return _recent_user_request
+    return ""
 
 
 class _ReadableTextParser(HTMLParser):
@@ -80,12 +107,34 @@ class _ReadableTextParser(HTMLParser):
 
 
 async def search_web(args: dict[str, Any]) -> str:
-    query = (args.get("query") or "").strip()
+    query = (args.get("query") or "").strip() or _recent_search_query()
     if not query:
-        raise ValueError("Search query cannot be empty")
+        raise ValueError(
+            "No search terms were supplied. Call web.search again with the user's "
+            "actual question in the query field."
+        )
     query = query[:400]
     max_results = int(args.get("max_results", 5))
     search_type = (args.get("search_type") or "text").strip().lower()
+    normalized_args = dict(args)
+    normalized_args.update(
+        {"query": query, "max_results": max_results, "search_type": search_type}
+    )
+
+    # Tavily is the preferred route when securely configured.  The no-key
+    # DDGS path remains as an automatic fallback for outages or exhausted
+    # credits, so Ren does not lose all web access at once.
+    from .tavily import TavilyService
+
+    tavily = TavilyService()
+    if tavily.configured:
+        try:
+            return await tavily.search(normalized_args)
+        except Exception as exc:
+            logger.warning(
+                "Tavily search unavailable (%s); falling back to DDGS",
+                type(exc).__name__,
+            )
 
     def _search() -> list[dict[str, Any]]:
         from ddgs import DDGS
@@ -121,7 +170,12 @@ async def search_web(args: dict[str, Any]) -> str:
         )
     logger.info("Web search completed: query=%r results=%d", query, len(results))
     return json.dumps(
-        {"query": query, "search_type": search_type, "results": results},
+        {
+            "provider": "DDGS fallback",
+            "query": query,
+            "search_type": search_type,
+            "results": results,
+        },
         ensure_ascii=False,
     )
 
@@ -130,6 +184,18 @@ async def read_web_page(args: dict[str, Any]) -> str:
     requested_url = (args.get("url") or "").strip()
     if not requested_url:
         raise ValueError("URL cannot be empty")
+
+    from .tavily import TavilyService
+
+    tavily = TavilyService()
+    if tavily.configured:
+        try:
+            return await tavily.extract(args)
+        except Exception as exc:
+            logger.warning(
+                "Tavily page extraction unavailable (%s); using local reader",
+                type(exc).__name__,
+            )
 
     timeout = aiohttp.ClientTimeout(total=18, connect=7, sock_read=10)
     headers = {
@@ -150,7 +216,9 @@ async def read_web_page(args: dict[str, Any]) -> str:
                 response.raise_for_status()
 
                 content_type = response.headers.get("Content-Type", "").lower()
-                if not any(content_type.startswith(item) for item in _ALLOWED_CONTENT_TYPES):
+                if not any(
+                    content_type.startswith(item) for item in _ALLOWED_CONTENT_TYPES
+                ):
                     raise ValueError(f"Unsupported web content type: {content_type}")
 
                 body = bytearray()

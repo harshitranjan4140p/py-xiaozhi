@@ -34,6 +34,8 @@ dependencies = [
     "pendulum>=3.0.0",
     "py-machineid>=0.6.0",
     "platformdirs>=4.0.0",
+    "icalendar>=6.3.0",
+    "recurring-ical-events>=3.8.0",
     # 音乐/媒体
     "mutagen>=1.47.0",
     # 中文处理

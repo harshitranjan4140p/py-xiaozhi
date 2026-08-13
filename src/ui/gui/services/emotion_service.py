@@ -1,8 +1,6 @@
-# -*- coding: utf-8 -*-
 """表情服务 - 管理表情资源."""
 
 from pathlib import Path
-from typing import Optional
 
 from PySide6.QtCore import QObject, QUrl
 
@@ -15,12 +13,32 @@ logger = get_logger()
 class EmotionService(QObject):
     """表情服务 - 处理表情文件的查找和 URL 转换."""
 
-    EXTENSIONS = (".gif", ".png", ".jpg", ".jpeg", ".webp")
+    EXTENSIONS = (".png", ".webp", ".gif", ".jpg", ".jpeg")
+    ALIASES = {
+        "angry": "alert",
+        "confident": "speaking",
+        "confused": "thinking",
+        "cool": "happy",
+        "crying": "concerned",
+        "delicious": "happy",
+        "embarrassed": "concerned",
+        "funny": "excited",
+        "kissy": "happy",
+        "laughing": "excited",
+        "loving": "happy",
+        "relaxed": "neutral",
+        "sad": "concerned",
+        "shocked": "alert",
+        "silly": "excited",
+        "sleepy": "thinking",
+        "surprised": "alert",
+        "winking": "happy",
+    }
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._cache: dict[str, str] = {}
-        self._emotion_dir = get_assets_dir() / "emojis"
+        self._emotion_dir = get_assets_dir() / "ren_avatar"
 
         if not self._emotion_dir.exists():
             logger.warning(f"表情目录不存在: {self._emotion_dir}")
@@ -38,8 +56,9 @@ class EmotionService(QObject):
         if emotion_name in self._cache:
             return self._cache[emotion_name]
 
-        # 查找文件
-        path = self._find_emotion_file(emotion_name)
+        normalized = str(emotion_name or "neutral").strip().casefold()
+        normalized = self.ALIASES.get(normalized, normalized)
+        path = self._find_emotion_file(normalized)
         if not path:
             # 回退到 neutral
             path = self._find_emotion_file("neutral")
@@ -48,13 +67,13 @@ class EmotionService(QObject):
         if path:
             url = QUrl.fromLocalFile(str(path)).toString()
         else:
-            url = "😊"  # 最终回退
-            logger.warning(f"表情 {emotion_name} 未找到，使用 emoji")
+            url = ""
+            logger.warning(f"Ren avatar state {emotion_name} not found")
 
         self._cache[emotion_name] = url
         return url
 
-    def _find_emotion_file(self, name: str) -> Optional[Path]:
+    def _find_emotion_file(self, name: str) -> Path | None:
         """查找表情文件."""
         for ext in self.EXTENSIONS:
             file_path = self._emotion_dir / f"{name}{ext}"
