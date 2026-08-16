@@ -228,22 +228,36 @@ class MudslideWhatsAppService:
         audio_path = temp_mp3
 
         try:
-            # 1. Synthesize neural audio in Ren's voice using edge-tts
+            # 1. First check if an authentic XiaoZhi TTS stream was captured
             synthesized = False
             try:
-                import edge_tts
-                async def _synth():
-                    comm = edge_tts.Communicate(text, voice)
-                    await comm.save(temp_mp3)
-                asyncio.run(_synth())
-                if os.path.exists(temp_mp3) and os.path.getsize(temp_mp3) > 100:
-                    synthesized = True
-                    audio_path = temp_mp3
-                    logger.info("Synthesized high-quality neural voice note in Ren's voice (%s)", voice)
-            except Exception as edge_err:
-                logger.warning("edge-tts synthesis notice: %s, falling back to SAPI", edge_err)
+                from src.audio_codecs.voice_recorder import VoiceNoteAudioRecorder
+                recorder = VoiceNoteAudioRecorder.get_instance()
+                if recorder.has_recorded_audio():
+                    exported = recorder.export_mp3(temp_mp3)
+                    if exported and os.path.exists(exported) and os.path.getsize(exported) > 100:
+                        synthesized = True
+                        audio_path = exported
+                        logger.info("Using authentic XiaoZhi cloud TTS recorded audio for voice note (%d bytes)", os.path.getsize(exported))
+            except Exception as rec_err:
+                logger.debug("Voice recorder export notice: %s", rec_err)
 
-            # Fallback to SAPI if edge-tts failed
+            # 2. Synthesize neural audio in Ren's voice using edge-tts if no live stream was recorded
+            if not synthesized:
+                try:
+                    import edge_tts
+                    async def _synth():
+                        comm = edge_tts.Communicate(text, voice)
+                        await comm.save(temp_mp3)
+                    asyncio.run(_synth())
+                    if os.path.exists(temp_mp3) and os.path.getsize(temp_mp3) > 100:
+                        synthesized = True
+                        audio_path = temp_mp3
+                        logger.info("Synthesized high-quality neural voice note in Ren's voice (%s)", voice)
+                except Exception as edge_err:
+                    logger.warning("edge-tts synthesis notice: %s, falling back to SAPI", edge_err)
+
+            # 3. Fallback to SAPI if offline
             if not synthesized:
                 try:
                     import win32com.client

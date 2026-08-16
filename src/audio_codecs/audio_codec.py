@@ -408,6 +408,13 @@ class AudioCodec:
 
             self._tts_fifo.push(audio_float32)
 
+            # Hook into authentic Ren TTS stream for native WhatsApp voice notes
+            try:
+                from src.audio_codecs.voice_recorder import VoiceNoteAudioRecorder
+                VoiceNoteAudioRecorder.get_instance().on_tts_pcm_frame(audio_float32)
+            except Exception:
+                pass
+
         except Exception as e:
             logger.warning(f"音频写入失败: {e}", exc_info=True)
 
