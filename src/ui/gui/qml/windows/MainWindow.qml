@@ -237,6 +237,67 @@ AppWindow {
                         }
                     }
 
+                    // Sub-Agent Background Activity HUD Monitor
+                    Rectangle {
+                        id: subagentCard
+                        Layout.fillWidth: true
+                        visible: mainModel && (mainModel.subagentActive || (mainModel.subagentTask && mainModel.subagentTask.length > 0))
+                        Layout.preferredHeight: visible ? 58 : 0
+                        radius: Theme.radiusMd
+                        color: mainModel && mainModel.subagentActive ? "#1A00F0FF" : "#111827"
+                        border.width: 1
+                        border.color: mainModel && mainModel.subagentActive ? "#00F0FF" : "#374151"
+
+                        Behavior on Layout.preferredHeight { NumberAnimation { duration: 200 } }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 10
+
+                            Rectangle {
+                                width: 10
+                                height: 10
+                                radius: 5
+                                color: mainModel && mainModel.subagentActive ? "#00F0FF" : Theme.success
+                                Layout.alignment: Qt.AlignVCenter
+
+                                SequentialAnimation on opacity {
+                                    running: mainModel && mainModel.subagentActive
+                                    loops: Animation.Infinite
+                                    NumberAnimation { to: 1.0; duration: 400 }
+                                    NumberAnimation { to: 0.2; duration: 400 }
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                RowLayout {
+                                    spacing: 6
+                                    Text {
+                                        text: mainModel && mainModel.subagentActive ? "⚡ SUB-AGENT EXECUTING" : "✓ SUB-AGENT TASK COMPLETE"
+                                        color: mainModel && mainModel.subagentActive ? "#00F0FF" : Theme.success
+                                        font.family: Theme.fontFamilyMono
+                                        font.pixelSize: 10
+                                        font.weight: Font.Bold
+                                        font.letterSpacing: 1.1
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: mainModel && mainModel.subagentStep ? mainModel.subagentStep : (mainModel ? mainModel.subagentTask : "")
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+                    }
+
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 40

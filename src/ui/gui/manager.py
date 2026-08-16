@@ -39,7 +39,8 @@ class GuiViewManager(QObject):
         self._tray_service: TrayService | None = None
 
         self._event_bus.on(Events.UI_TOGGLE_WINDOW, self._on_toggle_window)
-        logger.debug("GuiViewManager: 已订阅窗口切换事件")
+        self._event_bus.on(Events.SUBAGENT_ACTIVITY, self._on_subagent_activity)
+        logger.debug("GuiViewManager: 已订阅窗口切换与Sub-agent活动事件")
 
     async def start(self, mode: str = "gui"):
         if mode == "cli":
@@ -91,6 +92,14 @@ class GuiViewManager(QObject):
     async def _on_toggle_window(self, data=None):
         logger.debug("GuiViewManager: 收到窗口切换事件")
         self.toggle_window()
+
+    async def _on_subagent_activity(self, data: dict):
+        if isinstance(data, dict):
+            state = data.get("state", "IDLE")
+            task = data.get("prompt", "")
+            step = data.get("step", "")
+            result = data.get("result", "")
+            self._main.main_model.set_subagent_activity(state, task, step, result)
 
     # ----- ViewPort -----
 

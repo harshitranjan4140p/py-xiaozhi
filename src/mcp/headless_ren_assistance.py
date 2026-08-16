@@ -332,13 +332,24 @@ class HeadlessRenAssistanceClient:
                     "Connecting Headless Ren Assistance (MAC: %s)...",
                     self.identity.mac_address,
                 )
-                async with websockets.connect(
-                    ws_url,
-                    ssl=ssl_context if ws_url.startswith("wss://") else None,
-                    extra_headers=headers,
-                    ping_interval=20,
-                    ping_timeout=20,
-                ) as ws:
+                ssl_arg = ssl_context if ws_url.startswith("wss://") else None
+                try:
+                    ws = await websockets.connect(
+                        ws_url,
+                        ssl=ssl_arg,
+                        additional_headers=headers,
+                        ping_interval=20,
+                        ping_timeout=20,
+                    )
+                except TypeError:
+                    ws = await websockets.connect(
+                        ws_url,
+                        ssl=ssl_arg,
+                        extra_headers=headers,
+                        ping_interval=20,
+                        ping_timeout=20,
+                    )
+                async with ws:
                     self.websocket = ws
                     self._connected = True
                     logger.info("Headless Ren Assistance connected to Xiaozhi cloud.")

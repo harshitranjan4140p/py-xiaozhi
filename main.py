@@ -146,6 +146,11 @@ async def start_app(mode: str, protocol: str, skip_activation: bool) -> int:
     try:
         # 创建并启动应用程序
         _container = ServiceContainer()
+        try:
+            from src.mcp.deep_agent_worker import DeepAgentWorker
+            DeepAgentWorker.get_instance().set_event_bus(_container.event_bus)
+        except Exception:
+            pass
         return await _container.run(mode=mode, protocol=protocol)
     finally:
         if _assist_client:

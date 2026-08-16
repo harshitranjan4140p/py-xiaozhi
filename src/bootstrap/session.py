@@ -224,6 +224,16 @@ class ConversationSession:
     async def _expire_after_silence(self, delay: float) -> None:
         try:
             await asyncio.sleep(delay)
+            # Check if any deep background subagent task is still running:
+            try:
+                from src.mcp.deep_agent_worker import DeepAgentWorker
+                worker = DeepAgentWorker.get_instance()
+                while any(t.get("status") == "in_progress" for t in worker.list_tasks(10)):
+                    logger.debug("Background subagent task is actively running: keeping conversation alive")
+                    await asyncio.sleep(5.0)
+            except Exception:
+                pass
+
             if (
                 not self._wake_conversation_active
                 or not self.state.keep_listening

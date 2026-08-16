@@ -48,6 +48,8 @@ class Events:
     APP_SHUTDOWN = "app_shutdown"
     # 系统级提示（降级模式横幅等，payload: str）
     SYSTEM_NOTICE = "system_notice"
+    # Sub-agent live progress & HUD activity
+    SUBAGENT_ACTIVITY = "subagent_activity"
 
     # 音乐播放器事件
     MUSIC_STATE_CHANGED = "music_state_changed"  # 播放状态变化
