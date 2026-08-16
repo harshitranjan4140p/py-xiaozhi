@@ -189,6 +189,7 @@ class McpServer:
         from src.mcp.tools.volume import register_volume_tools
         from src.mcp.tools.weather import register_weather_tools
         from src.mcp.tools.web_access import register_web_tools
+        from src.mcp.tools.whatsapp_mudslide import register_whatsapp_mudslide_tools
         from src.mcp.tools.windows_computer_use import register_computer_use_tools
         from src.mcp.tools.windows_control import register_windows_tools
 
@@ -201,6 +202,7 @@ class McpServer:
         register_web_tools(self.add_tool)
         register_browser_tools(self.add_tool)
         register_browser_use_tools(self.add_tool)
+        register_whatsapp_mudslide_tools(self.add_tool)
         register_windows_tools(self.add_tool)
         register_computer_use_tools(self.add_tool)
         register_omniparser_tools(self.add_tool)

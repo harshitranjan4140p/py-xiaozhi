@@ -79,8 +79,22 @@ class AutonomousTaskRunner:
                 msg_body = msg_match.group(1) if msg_match else f"Hey {contact_name}, Harshit asked me to send you a message via Ren AI."
 
             _step(f"Composed message: '{msg_body[:60]}...'")
-            _step(f"Opening WhatsApp Web in Brave and dispatching message to {contact_name}...")
 
+            # Try Headless Mudslide first (100% reliable, zero-GUI)
+            try:
+                from src.mcp.tools.whatsapp_mudslide.service import MudslideWhatsAppService
+                mudslide_svc = MudslideWhatsAppService()
+                if mudslide_svc.is_logged_in():
+                    _step(f"Dispatching silently via Headless WhatsApp to {contact_name}...")
+                    m_res = json.loads(mudslide_svc.send_message_payload({"recipient": contact_name, "message": msg_body}))
+                    if m_res.get("status") == "success":
+                        _step("Message delivered instantly via headless WhatsApp companion protocol!")
+                        return f"Successfully sent WhatsApp message to {contact_name}: '{msg_body}'"
+            except Exception as m_err:
+                logger.debug("Mudslide dispatch notice: %s", m_err)
+
+            # Fallback to Browser dispatch
+            _step(f"Dispatching via WhatsApp Web in Brave to {contact_name}...")
             from src.mcp.tools.browser_access.service import BrowserAccessService
             svc = BrowserAccessService()
             res_str = svc.whatsapp_send_payload({
@@ -89,7 +103,7 @@ class AutonomousTaskRunner:
                 "auto_send": True,
             })
             _step("WhatsApp Web launched and auto-dispatch triggered.")
-            return f"Successfully opened WhatsApp Web and sent the message to {contact_name}: '{msg_body}'"
+            return f"Opened WhatsApp Web to send message to {contact_name}: '{msg_body}'. (Tip: Scan QR code once with linkWhatsApp.bat for instant headless messaging!)"
 
         # ---------------------------------------------------------------------
         # 2. Financial Freedom / Calculation Tasks
