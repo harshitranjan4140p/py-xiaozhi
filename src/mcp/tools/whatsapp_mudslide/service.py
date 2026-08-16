@@ -195,9 +195,11 @@ class MudslideWhatsAppService:
 
         target = self._resolve_target(recipient)
 
-        # 1. Synthesize audio file via Windows SAPI
+        # 1. Synthesize audio file via Windows SAPI and convert to MP3
         import tempfile
         temp_wav = os.path.join(tempfile.gettempdir(), f"ren_voicenote_{os.getpid()}.wav")
+        temp_mp3 = os.path.join(tempfile.gettempdir(), f"ren_voicenote_{os.getpid()}.mp3")
+        audio_path = temp_wav
         try:
             import win32com.client
             speaker = win32com.client.Dispatch("SAPI.SpVoice")
@@ -206,12 +208,21 @@ class MudslideWhatsAppService:
             speaker.AudioOutputStream = filestream
             speaker.Speak(text)
             filestream.Close()
+
+            # Convert to standard MP3 for native WhatsApp audio player compatibility
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", temp_wav, "-codec:a", "libmp3lame", "-qscale:a", "2", temp_mp3],
+                capture_output=True,
+                check=True,
+            )
+            if os.path.exists(temp_mp3):
+                audio_path = temp_mp3
         except Exception as synth_err:
-            logger.error("Voice note synthesis error: %s", synth_err)
-            return _json({"status": "error", "message": f"TTS synthesis failed: {synth_err}"})
+            logger.warning("Voice note MP3 synthesis fallback: %s", synth_err)
+            audio_path = temp_wav
 
         # 2. Dispatch as audio message via Mudslide
-        cmd = [self.executable, "send-file", target, temp_wav, "--type", "audio"]
+        cmd = [self.executable, "send-file", target, audio_path, "--type", "audio"]
         try:
             res = subprocess.run(
                 cmd,
@@ -235,11 +246,12 @@ class MudslideWhatsAppService:
         except Exception as e:
             return _json({"status": "error", "message": str(e)})
         finally:
-            try:
-                if os.path.exists(temp_wav):
-                    os.remove(temp_wav)
-            except Exception:
-                pass
+            for p in (temp_wav, temp_mp3):
+                try:
+                    if os.path.exists(p):
+                        os.remove(p)
+                except Exception:
+                    pass
 
     def _resolve_target(self, recipient: str) -> str:
         """Resolve recipient name to phone number or 'me'."""
