@@ -25,6 +25,24 @@ def register_browser_tools(
             svc.open_url_payload,
         ),
         McpTool(
+            "self.browser.search_amazon",
+            "Open browser and search Amazon for products, prices, and reviews.",
+            PropertyList([Property("query", PropertyType.STRING)]),
+            svc.search_amazon_payload,
+        ),
+        McpTool(
+            "self.browser.search_google",
+            "Open browser and search Google for any query.",
+            PropertyList([Property("query", PropertyType.STRING)]),
+            svc.search_google_payload,
+        ),
+        McpTool(
+            "self.browser.search_youtube",
+            "Open browser and search YouTube for videos.",
+            PropertyList([Property("query", PropertyType.STRING)]),
+            svc.search_youtube_payload,
+        ),
+        McpTool(
             "self.browser.click",
             "Click on a web page or screen at specific (x, y) coordinates. Set clicks=2 for double-click, button='right' for right-click.",
             PropertyList(

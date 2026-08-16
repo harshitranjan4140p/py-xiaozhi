@@ -149,7 +149,72 @@ class AutonomousTaskRunner:
             return f"Opened WhatsApp Web to send message to {contact_name}: '{msg_body}'. (Tip: Scan QR code once with linkWhatsApp.bat for instant headless messaging!)"
 
         # ---------------------------------------------------------------------
-        # 2. Financial Freedom / Calculation Tasks
+        # 2. Amazon Product Search & Browser Shopping
+        # ---------------------------------------------------------------------
+        if "amazon" in p_lower or task_type == "amazon":
+            _step("Opening browser and searching Amazon...")
+            query = re.sub(r"(?i)\b(search amazon for|search on amazon for|find on amazon|find in amazon|on amazon|in amazon|search amazon|amazon for|amazon|search for|buy|show me|look for)\b", "", prompt).strip()
+            if not query:
+                query = prompt.replace("amazon", "").strip()
+            from src.mcp.tools.browser_access.service import BrowserAccessService
+            res = BrowserAccessService().search_amazon_payload({"query": query})
+            _step(f"Amazon search opened for: '{query}'")
+            self.mem_manager.remember(
+                content=f"User searched Amazon for '{query}'",
+                category="user_shopping_interests",
+                tags=["amazon", "shopping"],
+            )
+            return f"Opened Amazon search for '{query}' in your browser."
+
+        # ---------------------------------------------------------------------
+        # 3. Google & YouTube Browser Search
+        # ---------------------------------------------------------------------
+        if "google" in p_lower or "open search" in p_lower:
+            _step("Opening Google search in browser...")
+            query = re.sub(r"(?i)\b(search google for|google search for|google|search for)\b", "", prompt).strip()
+            from src.mcp.tools.browser_access.service import BrowserAccessService
+            BrowserAccessService().search_google_payload({"query": query})
+            _step(f"Google search launched for: '{query}'")
+            return f"Opened Google search for '{query}' in browser."
+
+        if "youtube" in p_lower:
+            _step("Opening YouTube search in browser...")
+            query = re.sub(r"(?i)\b(search youtube for|youtube search for|youtube|play on youtube)\b", "", prompt).strip()
+            from src.mcp.tools.browser_access.service import BrowserAccessService
+            BrowserAccessService().search_youtube_payload({"query": query})
+            _step(f"YouTube search launched for: '{query}'")
+            return f"Opened YouTube search for '{query}' in browser."
+
+        # ---------------------------------------------------------------------
+        # 4. Deep Headless Web Research & Synthesis (Tavily / DDGS + Mem0)
+        # ---------------------------------------------------------------------
+        if "research" in p_lower or "search online" in p_lower or "look up" in p_lower or task_type == "research":
+            _step("Initiating live deep internet research via Tavily / DDGS...")
+            query = re.sub(r"(?i)\b(do research on|research|search online for|look up|search for)\b", "", prompt).strip()
+            from src.mcp.tools.web_access.service import search_web
+            search_json = await search_web(query=query, max_results=5)
+            search_data = json.loads(search_json) if isinstance(search_json, str) else search_json
+            results = search_data.get("results", [])
+
+            _step(f"Synthesizing {len(results)} search findings and indexing to long-term memory...")
+            snippets = []
+            for r in results[:4]:
+                t = r.get("title", "")
+                c = r.get("content") or r.get("snippet") or ""
+                u = r.get("url", "")
+                snippets.append(f"• {t}: {c[:200]} ({u})")
+
+            summary_text = "\n".join(snippets) if snippets else "No direct results found."
+            self.mem_manager.remember(
+                content=f"Research on '{query}': {summary_text}",
+                category="research_notes",
+                tags=["research", "web_search"],
+            )
+            _step("Research indexed to Mem0 memory.")
+            return f"Research on '{query}' completed:\n{summary_text}"
+
+        # ---------------------------------------------------------------------
+        # 5. Financial Freedom / Calculation Tasks
         # ---------------------------------------------------------------------
         if "financial" in p_lower or "compound" in p_lower or "invest" in p_lower or task_type == "finance":
             _step("Querying Financial Freedom knowledge base and calculators...")
@@ -165,7 +230,7 @@ class AutonomousTaskRunner:
             return f"Financial Freedom Analysis completed: {res}"
 
         # ---------------------------------------------------------------------
-        # 3. Live Web Research / Tech News / Public APIs
+        # 6. Live Crypto / Tech News / Public APIs
         # ---------------------------------------------------------------------
         if "crypto" in p_lower or "bitcoin" in p_lower or "btc" in p_lower:
             _step("Fetching live cryptocurrency prices...")
@@ -178,7 +243,7 @@ class AutonomousTaskRunner:
             return PublicApiService().tech_news_payload({"limit": 5})
 
         # ---------------------------------------------------------------------
-        # 4. System Health / Diagnostics
+        # 7. System Health / Diagnostics
         # ---------------------------------------------------------------------
         if "system" in p_lower or "cpu" in p_lower or "health" in p_lower:
             _step("Running live PC hardware health diagnostics...")
@@ -186,7 +251,7 @@ class AutonomousTaskRunner:
             return QoLService().get_system_health_payload({})
 
         # ---------------------------------------------------------------------
-        # 5. Default General Task
+        # 8. Default General Task
         # ---------------------------------------------------------------------
         _step("Executing task and indexing findings to memory...")
         mem_results = self.mem_manager.recall(prompt)

@@ -81,6 +81,37 @@ class BrowserAccessService:
             }
         )
 
+    def search_amazon_payload(self, args: dict[str, Any]) -> str:
+        """Search products on Amazon and display the results in browser."""
+        query = str(args.get("query") or args.get("item") or args.get("product") or "").strip()
+        if not query:
+            return _json({"status": "error", "message": "Search query is required"})
+
+        encoded = urllib.parse.quote(query)
+        # Default to Amazon with fallback
+        amazon_url = f"https://www.amazon.com/s?k={encoded}"
+        return self.open_url_payload({"url": amazon_url})
+
+    def search_google_payload(self, args: dict[str, Any]) -> str:
+        """Search Google and display search results in browser."""
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return _json({"status": "error", "message": "Search query is required"})
+
+        encoded = urllib.parse.quote(query)
+        google_url = f"https://www.google.com/search?q={encoded}"
+        return self.open_url_payload({"url": google_url})
+
+    def search_youtube_payload(self, args: dict[str, Any]) -> str:
+        """Search YouTube for videos and show in browser."""
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return _json({"status": "error", "message": "Search query is required"})
+
+        encoded = urllib.parse.quote(query)
+        yt_url = f"https://www.youtube.com/results?search_query={encoded}"
+        return self.open_url_payload({"url": yt_url})
+
     # -----------------------------------------------------------------------
     # Interactive Browser & Screen Automation (Clicks, Typing, Keys, Scrolls)
     # -----------------------------------------------------------------------
