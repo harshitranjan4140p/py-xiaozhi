@@ -47,16 +47,8 @@ class McpPlugin(Plugin):
 
         try:
             server.set_send_callback(_send)
-            # 摄像头：懒创建一次，挂到 server，供 vision 配置与 take_photo 共用
-            from src.mcp.tools.camera import create_camera, register_camera_tools
-            from src.mcp.tools.screenshot import register_screenshot_tools
-
-            camera = create_camera()
-            server.set_camera(camera)
-            register_camera_tools(server.add_tool, camera)
-            register_screenshot_tools(server.add_tool, camera)
-
-            server.add_common_tools(music_player=self._music_player)
+            server.add_front_conductor_tools()
+            logger.info("Front Voice Conductor tools registered (delegation & context only)")
         except Exception as e:
             logger.error(f"MCP 工具注册失败: {e}", exc_info=True)
 

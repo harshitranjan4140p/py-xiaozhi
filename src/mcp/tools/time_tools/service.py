@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import ctypes
 import json
-import sys
 import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 from src.logging import get_logger
 
@@ -26,11 +24,16 @@ class _TimerRecord:
 
 
 class TimerService:
-    """Own countdown timers and notify the user locally when they expire."""
+    """Own countdown timers and notify the AI session when they expire."""
 
-    def __init__(self) -> None:
+    def __init__(self, notify_callback: Callable[[str], None] | None = None) -> None:
         self._timers: dict[str, _TimerRecord] = {}
         self._lock = threading.RLock()
+        self._notify_callback: Callable[[str], None] | None = notify_callback
+
+    def set_notify_callback(self, callback: Callable[[str], None] | None) -> None:
+        """Set or update the callback for conversational timer expiration."""
+        self._notify_callback = callback
 
     @staticmethod
     def current_datetime(_args: dict[str, Any] | None = None) -> str:
@@ -71,7 +74,7 @@ class TimerService:
                 "label": label,
                 "duration_seconds": seconds,
                 "due_at": due_at.isoformat(timespec="seconds"),
-                "notification": "A local sound and popup will appear on this PC.",
+                "notification": "The reminder will be announced verbally by the AI.",
             },
             ensure_ascii=False,
         )
@@ -138,29 +141,21 @@ class TimerService:
         logger.info("Timer expired: id=%s label=%s", record.timer_id, record.label)
         self._notify(record.label)
 
-    @staticmethod
-    def _notify(label: str) -> None:
-        if sys.platform == "win32":
+    def _notify(self, label: str) -> None:
+        try:
+            from src.mcp.event_broadcaster import EventBroadcaster
+
+            EventBroadcaster.get_instance().broadcast(
+                f"The timer for '{label}' has finished!",
+                event_type="TIMER_EXPIRED",
+            )
+        except Exception as e:
+            logger.debug("EventBroadcaster timer notify error: %s", e)
+
+        if self._notify_callback is not None:
             try:
-                import winsound
-
-                for frequency in (880, 988, 1047):
-                    winsound.Beep(frequency, 250)
-                try:
-                    import pythoncom
-                    import win32com.client
-
-                    pythoncom.CoInitialize()
-                    try:
-                        speaker = win32com.client.Dispatch("SAPI.SpVoice")
-                        speaker.Speak(f"Timer complete. {label}")
-                    finally:
-                        pythoncom.CoUninitialize()
-                except Exception as exc:
-                    logger.debug("Windows timer voice announcement failed: %s", exc)
-                flags = 0x00000040 | 0x00040000  # information + topmost
-                ctypes.windll.user32.MessageBoxW(0, label, "Ren AI Timer", flags)
+                self._notify_callback(label)
                 return
             except Exception as exc:
-                logger.warning("Windows timer notification failed: %s", exc)
-        print(f"\aRen AI timer: {label}", flush=True)
+                logger.warning("Timer notification callback failed: %s", exc)
+        logger.info("Timer completed: %s", label)

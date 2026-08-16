@@ -9,11 +9,14 @@ import platform
 import shutil
 import subprocess
 import time
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import psutil
+
+from .everything_search import EverythingSearchEngine
 
 _TEXT_EXTENSIONS = {
     ".bat",
@@ -522,3 +525,176 @@ class PCService:
                 "privacy_note": "The visual tool captures the desktop only when explicitly requested and sends the image to XiaoZhi's vision endpoint for analysis.",
             }
         )
+
+    def everything_search_payload(self, args: dict[str, Any]) -> str:
+        query = (args.get("query") or "").strip()
+        if not query:
+            raise ValueError("Query string is required for Everything search")
+        limit = max(1, min(int(args.get("limit", 30)), 100))
+        ext = (args.get("extension") or "").strip() or None
+        engine = EverythingSearchEngine()
+        results = engine.search(query, max_results=limit, extension=ext)
+        return _json(
+            {
+                "query": query,
+                "total_found": len(results),
+                "results": results,
+                "engine_used": "everything_cli" if engine.is_available() else "filesystem_walk",
+            }
+        )
+
+    def write_text_payload(self, args: dict[str, Any]) -> str:
+        path_str = (args.get("path") or "").strip()
+        content = args.get("content", "")
+        confirmed = bool(args.get("confirmed", False))
+        if not path_str:
+            raise ValueError("Target path is required")
+
+        path = self._checked_path(path_str)
+        if not confirmed:
+            action_desc = "create and write to" if not path.exists() else "overwrite"
+            return _json(
+                {
+                    "status": "confirmation_required",
+                    "action": "write",
+                    "path": str(path),
+                    "message": (
+                        f"I need your explicit verbal confirmation to {action_desc} the file "
+                        f"'{path.name}'. Please ask the user for confirmation and call this tool "
+                        "with confirmed=true only after they verbally say yes."
+                    ),
+                }
+            )
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        return _json(
+            {
+                "status": "success",
+                "action": "write",
+                "path": str(path),
+                "bytes_written": len(content.encode("utf-8")),
+            }
+        )
+
+    def edit_text_payload(self, args: dict[str, Any]) -> str:
+        path_str = (args.get("path") or "").strip()
+        old_text = args.get("old_text", "")
+        new_text = args.get("new_text", "")
+        confirmed = bool(args.get("confirmed", False))
+        if not path_str:
+            raise ValueError("Target path is required")
+
+        path = self._checked_path(path_str)
+        if not path.exists() or not path.is_file():
+            raise FileNotFoundError(f"File '{path_str}' not found")
+
+        if not confirmed:
+            return _json(
+                {
+                    "status": "confirmation_required",
+                    "action": "edit",
+                    "path": str(path),
+                    "message": (
+                        f"I need your explicit verbal confirmation to modify the file '{path.name}'. "
+                        "Please ask the user for confirmation and call this tool with confirmed=true "
+                        "only after they verbally agree."
+                    ),
+                }
+            )
+
+        content = path.read_text(encoding="utf-8")
+        if old_text not in content:
+            return _json(
+                {
+                    "status": "error",
+                    "message": f"Target snippet 'old_text' was not found in '{path.name}'",
+                }
+            )
+
+        updated = content.replace(old_text, new_text, 1)
+        path.write_text(updated, encoding="utf-8")
+        return _json(
+            {
+                "status": "success",
+                "action": "edit",
+                "path": str(path),
+                "message": f"Successfully updated '{path.name}'",
+            }
+        )
+
+    def delete_path_payload(self, args: dict[str, Any]) -> str:
+        path_str = (args.get("path") or "").strip()
+        confirmed = bool(args.get("confirmed", False))
+        if not path_str:
+            raise ValueError("Target path is required")
+
+        path = self._checked_path(path_str)
+        if not path.exists():
+            return _json({"status": "not_found", "path": str(path)})
+
+        if not confirmed:
+            target_type = "folder" if path.is_dir() else "file"
+            return _json(
+                {
+                    "status": "confirmation_required",
+                    "action": "delete",
+                    "path": str(path),
+                    "message": (
+                        f"Deleting {target_type} '{path.name}' is permanent and requires your verbal "
+                        "confirmation. Please ask the user 'Are you sure you want to delete this?' "
+                        "and proceed with confirmed=true only upon verbal approval."
+                    ),
+                }
+            )
+
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+
+        return _json(
+            {
+                "status": "success",
+                "action": "delete",
+                "path": str(path),
+                "message": f"Successfully deleted '{path.name}'",
+            }
+        )
+
+    def create_zip_payload(self, args: dict[str, Any]) -> str:
+        source_str = (args.get("source_path") or "").strip()
+        output_str = (args.get("output_path") or "").strip()
+        if not source_str:
+            raise ValueError("Source path is required to create zip")
+
+        source = self._checked_path(source_str)
+        if not source.exists():
+            raise FileNotFoundError(f"Source '{source_str}' not found")
+
+        if output_str:
+            output_zip = self._checked_path(output_str)
+        else:
+            output_zip = source.parent / f"{source.stem}.zip"
+
+        output_zip.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(output_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+            if source.is_file():
+                zf.write(source, arcname=source.name)
+            else:
+                for root, _, files in os.walk(source):
+                    for file in files:
+                        full_file = Path(root) / file
+                        arcname = full_file.relative_to(source.parent)
+                        zf.write(full_file, arcname=str(arcname))
+
+        return _json(
+            {
+                "status": "success",
+                "action": "create_zip",
+                "source_path": str(source),
+                "zip_path": str(output_zip),
+                "size_bytes": output_zip.stat().st_size,
+            }
+        )
+

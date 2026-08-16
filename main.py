@@ -119,9 +119,45 @@ async def start_app(mode: str, protocol: str, skip_activation: bool) -> int:
     else:
         logger.warning("跳过激活流程（调试模式）")
 
-    # 创建并启动应用程序
-    _container = ServiceContainer()
-    return await _container.run(mode=mode, protocol=protocol)
+    # 启动后台 Local MCP Hub 与 Ren Assistance 虚拟客户端
+    _hub = None
+    _assist_client = None
+    try:
+        from src.mcp.headless_ren_assistance import (
+            HeadlessRenAssistanceClient,
+        )
+        from src.mcp.local_hub import LocalMcpHub
+
+        _hub = LocalMcpHub(host="127.0.0.1", port=8765)
+        await _hub.start()
+        logger.info("Background Local MCP Hub auto-started on ws://127.0.0.1:8765")
+
+        _assist_client = HeadlessRenAssistanceClient.get_instance()
+        await _assist_client.start()
+        logger.info("Headless Ren Assistance reasoning worker started in background")
+
+        from src.memory.autonomous_categorizer import AutonomousMemoryWorker
+
+        AutonomousMemoryWorker.get_instance().start()
+        logger.info("Autonomous Background Memory Worker started")
+    except Exception as e:
+        logger.warning(f"Could not start background Local MCP Hub / Reasoner / Memory: {e}")
+
+    try:
+        # 创建并启动应用程序
+        _container = ServiceContainer()
+        return await _container.run(mode=mode, protocol=protocol)
+    finally:
+        if _assist_client:
+            try:
+                await _assist_client.stop()
+            except Exception:
+                pass
+        if _hub:
+            try:
+                await _hub.stop()
+            except Exception:
+                pass
 
 
 # 全局容器引用，用于 SIGINT 处理
@@ -261,4 +297,9 @@ if __name__ == "__main__":
         logger.error(f"程序异常退出: {e}", exc_info=True)
         exit_code = 1
     finally:
+        try:
+            from src.logging.crash_reporter import CrashReporter
+            CrashReporter.get_instance().record_session_end(exit_code)
+        except Exception:
+            pass
         sys.exit(exit_code)

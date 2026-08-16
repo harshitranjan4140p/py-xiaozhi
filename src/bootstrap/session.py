@@ -65,6 +65,15 @@ class ConversationSession:
     # 事件处理器
     # -------------------------
     async def _on_audio_channel_opened(self, _=None) -> None:
+        try:
+            from src.mcp.event_broadcaster import EventBroadcaster
+
+            EventBroadcaster.get_instance().register_send_callback(
+                self.protocol.send_text
+            )
+        except Exception:
+            pass
+
         if self._keep_idle_on_channel_open:
             self._keep_idle_on_channel_open = False
             self.state.set_keep_listening(False)
@@ -101,16 +110,37 @@ class ConversationSession:
 
             if msg_type == "tts":
                 state = json_data.get("state")
+                tts_text = str(json_data.get("text") or "").strip()
+                if tts_text:
+                    try:
+                        from src.logging.session_tracer import SessionTracer
+                        from src.memory.memory_manager import MemoryManager
+
+                        MemoryManager.get_instance().log_turn(
+                            "assistant", tts_text
+                        )
+                        SessionTracer.get_instance().log_assistant_speech(
+                            tts_text
+                        )
+                    except Exception:
+                        pass
                 if state == "start":
                     await self._handle_tts_start()
                 elif state == "stop":
                     await self._handle_tts_stop()
             elif msg_type == "stt" and str(json_data.get("text") or "").strip():
-                # XiaoZhi occasionally calls web.search with an empty query.
-                # Retain this transcript briefly in memory so it can recover.
+                stt_text = str(json_data.get("text") or "").strip()
                 from src.mcp.tools.web_access import remember_user_request
 
-                remember_user_request(str(json_data.get("text") or ""))
+                remember_user_request(stt_text)
+                try:
+                    from src.logging.session_tracer import SessionTracer
+                    from src.memory.memory_manager import MemoryManager
+
+                    MemoryManager.get_instance().log_turn("user", stt_text)
+                    SessionTracer.get_instance().log_user_speech(stt_text)
+                except Exception:
+                    pass
                 self.refresh_conversation_timeout()
 
             await self.plugins.notify_incoming_json(json_data)

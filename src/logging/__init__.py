@@ -110,6 +110,14 @@ def setup_logging(
 
     # 控制台处理器
     if config.enable_console:
+        if sys.platform == "win32":
+            try:
+                if hasattr(sys.stdout, "reconfigure"):
+                    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+                if hasattr(sys.stderr, "reconfigure"):
+                    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
         console_handler = logging.StreamHandler(sys.stdout)
         console_handler.setLevel(getattr(logging, config.level, logging.INFO))
         console_handler.setFormatter(
@@ -188,6 +196,25 @@ def setup_logging(
             json_handler.addFilter(f)
         handlers.append(json_handler)
 
+    # Session & Crash Reporter
+    try:
+        from .crash_reporter import CrashReporter
+        reporter = CrashReporter.get_instance()
+        session_handler = logging.FileHandler(
+            str(reporter.session_log_file),
+            encoding="utf-8",
+        )
+        session_handler.setLevel(getattr(logging, config.level, logging.INFO))
+        session_handler.setFormatter(
+            SimpleFormatter(
+                fmt="%(asctime)s | %(levelname)-8s | [%(trace_id)s] | %(name)s | %(message)s | %(threadName)s",
+                include_trace_id=True,
+            )
+        )
+        handlers.append(session_handler)
+    except Exception as e:
+        pass
+
     # 使用异步处理器包装
     if config.enable_async and handlers:
         async_handler = AsyncHandler(handlers)
@@ -206,7 +233,7 @@ def setup_logging(
 
     # 记录日志系统初始化完成
     logger = logging.getLogger(__name__)
-    logger.info("日志系统已初始化")
+    logger.info("日志系统已初始化 (Session Log Active)")
     if log_file:
         logger.debug(f"日志文件: {log_file}")
 

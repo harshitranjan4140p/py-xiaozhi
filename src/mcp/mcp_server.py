@@ -1,7 +1,10 @@
-"""
-MCP Server Implementation for Python
+"""MCP Server Implementation for Python powered by FastMCP.
+
 Reference: https://modelcontextprotocol.io/specification/2024-11-05
+Combines high-level Pythonic FastMCP tool registration with container lifecycle management.
 """
+
+from __future__ import annotations
 
 import json
 from collections.abc import Callable
@@ -10,21 +13,26 @@ from typing import Any
 
 from src.constants.system import SystemConstants
 from src.logging import get_logger
+from src.mcp.fast_mcp import FastMCP
 from src.mcp.tooling import McpTool, PropertyList
 
 logger = get_logger()
 
 
 class McpServer:
-    """
-    MCP服务器实现.
+    """MCP Server Implementation powered by FastMCP.
 
-    由 ServiceContainer 创建，经 McpPlugin 注入。
+    Created by ServiceContainer and injected through McpPlugin / LocalMcpHub.
     """
 
     def __init__(self):
         from src.mcp.tools.time_tools import TimerService
 
+        self.fast_mcp = FastMCP(
+            name=SystemConstants.APP_NAME,
+            version=SystemConstants.APP_VERSION,
+        )
+        self.fast_mcp.disabled_checker = lambda name: name in self._disabled_tool_names()
         self.tools: list[McpTool] = []
         self._send_callback: Callable | None = None
         self._request_send_callback: ContextVar[Callable | None] = ContextVar(
@@ -32,56 +40,83 @@ class McpServer:
         )
         self._camera = None
         self._timer_service = TimerService()
-        # 外挂插件 tool_name -> plugin_id
         self._plugin_tool_owner: dict[str, str] = {}
 
+    def _disabled_tool_names(self) -> set[str]:
+        """Read MCP_TOOLS.DISABLED from config."""
+        try:
+            from src.mcp.tool_catalog import normalize_disabled
+            from src.utils.config_manager import get_config
+
+            raw = get_config().get_config("MCP_TOOLS.DISABLED", []) or []
+            return set(normalize_disabled(raw))
+        except Exception:
+            return set()
+
+    def _iter_enabled_tools(self):
+        disabled = self._disabled_tool_names()
+        for tool in self.tools:
+            if tool.name not in disabled:
+                yield tool
+
+    def tool(
+        self,
+        name: str | None = None,
+        description: str | None = None,
+        sensitive_result: bool = False,
+    ) -> Callable:
+        """Pythonic decorator to register a function as an MCP tool."""
+        return self.fast_mcp.tool(
+            name=name, description=description, sensitive_result=sensitive_result
+        )
+
     def set_send_callback(self, callback: Callable | None):
-        """
-        设置发送消息的回调函数；传 None 表示解绑。
-        """
+        """Set message sending callback; pass None to unbind."""
         self._send_callback = callback
+        self.fast_mcp.set_send_callback(callback)
 
     def set_camera(self, camera) -> None:
-        """注入摄像头（vision 配置 / take_photo 共用）."""
+        """Inject camera instance for vision tools."""
         self._camera = camera
 
     def get_camera(self):
         return self._camera
 
     def detach(self) -> None:
-        """容器关闭时解绑运行时依赖，保留工具列表便于同进程再启动."""
+        """Detach runtime dependencies on shutdown."""
         self._send_callback = None
         self._camera = None
         self._timer_service.shutdown()
+        self.fast_mcp.set_send_callback(None)
 
     def add_tool(self, tool: McpTool | tuple[str, str, PropertyList, Callable]):
-        """
-        添加工具.
-        """
+        """Register a tool instance."""
         if isinstance(tool, tuple):
-            # 从参数创建McpTool
             name, description, properties, callback = tool
             tool = McpTool(name, description, properties, callback)
 
-        # 检查是否已存在
+        # Prevent duplicate registration
         if any(t.name == tool.name for t in self.tools):
-            logger.warning(f"Tool {tool.name} already added（拒绝重复注册）")
+            logger.warning(f"Tool {tool.name} already added (refusing duplicate)")
             return
 
-        logger.info(f"Add tool: {tool.name}")
+        logger.info(f"[McpServer] Add tool: {tool.name}")
         self.tools.append(tool)
+        self.fast_mcp.add_tool_instance(tool)
 
     def remove_tools_by_names(self, names: set[str] | list[str]) -> int:
-        """按名称移除工具，返回移除数量."""
+        """Remove tools by name."""
         name_set = set(names)
         if not name_set:
             return 0
         before = len(self.tools)
         self.tools = [t for t in self.tools if t.name not in name_set]
+        for name in name_set:
+            self.fast_mcp.tools.pop(name, None)
         return before - len(self.tools)
 
     def unload_plugin(self, plugin_id: str) -> int:
-        """卸载外挂插件已注册的工具."""
+        """Unload external plugin tools."""
         from src.mcp.plugins.registry import PluginRegistry
 
         reg = PluginRegistry(tool_owner=self._plugin_tool_owner)
@@ -90,11 +125,7 @@ class McpServer:
     def reload_external_plugins(
         self, music_player=None, volume_controller=None
     ) -> list:
-        """仅重载外挂：先卸掉已知外挂工具，再按配置扫描加载.
-
-        注意：不会重新 register 内置工具；内置应已在 tools 中。
-        """
-        # 卸掉当前登记的全部外挂工具
+        """Reload external plugins from config."""
         if self._plugin_tool_owner:
             names = set(self._plugin_tool_owner.keys())
             self.remove_tools_by_names(names)
@@ -118,35 +149,67 @@ class McpServer:
             tool_owner=self._plugin_tool_owner,
         )
 
-    def add_common_tools(self, music_player=None, volume_controller=None):
-        """
-        添加通用工具（全部经 register_* 显式挂载）.
-
-        music_player: 容器注入的 MusicPlayer；提供时注册音乐工具。
-        volume_controller: 可选注入的 VolumeController；未提供时由 register 内创建。
-        camera / screenshot 由 McpPlugin 在 setup 中单独 register。
-        """
-        # 备份原有工具列表
+    def add_front_conductor_tools(self):
+        """Register ONLY high-level delegation and context tools for Level 1 Front Voice AI."""
         original_tools = self.tools.copy()
         self.tools.clear()
 
+        from src.mcp.tools.agent_routing import register_agent_routing_tools
+        from src.mcp.tools.context import register_context_tools
+
+        register_agent_routing_tools(self.add_tool)
+        register_context_tools(self.add_tool)
+        self.tools.extend(original_tools)
+
+    def add_common_tools(self, music_player=None, volume_controller=None):
+        """Register all common tool packages."""
+        original_tools = self.tools.copy()
+        self.tools.clear()
+
+        from src.mcp.tools.agent_routing import register_agent_routing_tools
         from src.mcp.tools.app import register_app_tools
+        from src.mcp.tools.browser_access import register_browser_tools
+        from src.mcp.tools.browser_use import register_browser_use_tools
         from src.mcp.tools.calendar import register_calendar_tools
+        from src.mcp.tools.capabilities import register_capability_tools
         from src.mcp.tools.codex_cli import register_codex_tools
+        from src.mcp.tools.context import register_context_tools
+        from src.mcp.tools.external_mcp_bridge import register_external_mcp_tools
+        from src.mcp.tools.financial_advisor import register_financial_advisor_tools
         from src.mcp.tools.gmail import register_gmail_tools
+        from src.mcp.tools.lightrag import register_lightrag_tools
+        from src.mcp.tools.mem0_memory import register_mem0_tools
+        from src.mcp.tools.memory import register_memory_tools
+        from src.mcp.tools.omniparser import register_omniparser_tools
         from src.mcp.tools.pc_access import register_pc_tools
+        from src.mcp.tools.public_apis import register_public_api_tools
+        from src.mcp.tools.qol_tools import register_qol_tools
+        from src.mcp.tools.security_audit import register_security_audit_tools
         from src.mcp.tools.time_tools import register_time_tools
         from src.mcp.tools.volume import register_volume_tools
         from src.mcp.tools.weather import register_weather_tools
         from src.mcp.tools.web_access import register_web_tools
+        from src.mcp.tools.windows_computer_use import register_computer_use_tools
+        from src.mcp.tools.windows_control import register_windows_tools
 
-        # Keep the core awareness tools at the front of the list.  Some remote
-        # MCP implementations are imperfect about following pagination, and
-        # these small, high-value tools should always be advertised first.
+        register_capability_tools(self.add_tool)
+        register_context_tools(self.add_tool)
         register_time_tools(self.add_tool, self._timer_service)
-        # XiaoZhi Console currently consumes only the first tools/list page.
-        # Put web and Gmail before the larger, secondary awareness groups.
+        register_agent_routing_tools(self.add_tool)
+        register_memory_tools(self.add_tool)
+        register_mem0_tools(self.add_tool)
         register_web_tools(self.add_tool)
+        register_browser_tools(self.add_tool)
+        register_browser_use_tools(self.add_tool)
+        register_windows_tools(self.add_tool)
+        register_computer_use_tools(self.add_tool)
+        register_omniparser_tools(self.add_tool)
+        register_lightrag_tools(self.add_tool)
+        register_external_mcp_tools(self.add_tool)
+        register_public_api_tools(self.add_tool)
+        register_security_audit_tools(self.add_tool)
+        register_financial_advisor_tools(self.add_tool)
+        register_qol_tools(self.add_tool)
         register_gmail_tools(self.add_tool)
         register_weather_tools(self.add_tool)
         register_pc_tools(self.add_tool)
@@ -155,7 +218,7 @@ class McpServer:
         register_calendar_tools(self.add_tool)
         register_codex_tools(self.add_tool)
 
-        # 外挂：用户目录插件包（自带 lib/），失败隔离
+        # External plugins
         try:
             from src.mcp.plugins.loader import load_mcp_plugins_from_config
 
@@ -175,9 +238,8 @@ class McpServer:
                 tool_owner=self._plugin_tool_owner,
             )
         except Exception as e:
-            logger.error(f"加载外挂 MCP 插件失败: {e}", exc_info=True)
+            logger.error(f"Failed to load external MCP plugins: {e}", exc_info=True)
 
-        # 恢复原有工具
         self.tools.extend(original_tools)
 
     async def parse_message(
@@ -185,242 +247,13 @@ class McpServer:
         message: str | dict[str, Any],
         send_callback: Callable | None = None,
     ):
-        """
-        解析MCP消息.
-        """
-        request_id = None
-        callback_token = None
-        if send_callback is not None:
-            callback_token = self._request_send_callback.set(send_callback)
-        try:
-            if isinstance(message, str):
-                data = json.loads(message)
-            else:
-                data = message
+        """Parse and process incoming MCP message using FastMCP."""
+        await self.fast_mcp.handle_message(message, send_callback=send_callback)
 
-            # 检查JSONRPC版本
-            if data.get("jsonrpc") != "2.0":
-                logger.error(f"Invalid JSONRPC version: {data.get('jsonrpc')}")
-                return
-
-            method = data.get("method")
-            if not method:
-                logger.error("Missing method")
-                return
-
-            # 忽略通知
-            if method.startswith("notifications"):
-                logger.info(f"[MCP] 忽略通知消息: {method}")
-                return
-
-            params = data.get("params", {})
-            request_id = data.get("id")
-
-            if request_id is None:
-                logger.error(f"Invalid id for method: {method}")
-                return
-
-            logger.info(f"[MCP] 处理方法: {method}, ID: {request_id}")
-
-            # 处理不同的方法
-            if method == "ping":
-                # MCP clients use this request as a liveness heartbeat.  A
-                # successful empty response keeps the remote XiaoZhi endpoint
-                # connected instead of forcing repeated reconnects.
-                await self._reply_result(request_id, {})
-            elif method == "initialize":
-                await self._handle_initialize(request_id, params)
-            elif method == "tools/list":
-                await self._handle_tools_list(request_id, params)
-            elif method == "tools/call":
-                await self._handle_tool_call(request_id, params)
-            else:
-                logger.error(f"Method not implemented: {method}")
-                await self._reply_error(request_id, f"Method not implemented: {method}")
-
-        except Exception as e:
-            logger.error(f"Error parsing MCP message: {e}", exc_info=True)
-            if request_id is not None:
-                await self._reply_error(request_id, str(e))
-        finally:
-            if callback_token is not None:
-                self._request_send_callback.reset(callback_token)
-
-    async def _handle_initialize(self, request_id: int, params: dict[str, Any]):
-        """
-        处理初始化请求.
-        """
-        # 解析capabilities
-        capabilities = params.get("capabilities", {})
-        await self._parse_capabilities(capabilities)
-
-        # 返回服务器信息
-        result = {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {"tools": {}},
-            "serverInfo": {
-                "name": SystemConstants.APP_NAME,
-                "version": SystemConstants.APP_VERSION,
-            },
-        }
-
-        await self._reply_result(request_id, result)
-
-    def _disabled_tool_names(self) -> set[str]:
-        """从配置读取 MCP_TOOLS.DISABLED（黑名单）."""
-        try:
-            from src.mcp.tool_catalog import normalize_disabled
-            from src.utils.config_manager import get_config
-
-            raw = get_config().get_config("MCP_TOOLS.DISABLED", []) or []
-            return set(normalize_disabled(raw))
-        except Exception:
-            return set()
-
-    def _iter_enabled_tools(self):
-        disabled = self._disabled_tool_names()
-        for tool in self.tools:
-            if tool.name not in disabled:
-                yield tool
-
-    async def _handle_tools_list(self, request_id: int, params: dict[str, Any]):
-        """
-        处理工具列表请求（已按 MCP_TOOLS.DISABLED 过滤）.
-        """
-        cursor = params.get("cursor", "")
-        max_payload_size = 8000
-
-        tools_json = []
-        total_size = 0
-        found_cursor = not cursor
-        next_cursor = ""
-
-        for tool in self._iter_enabled_tools():
-            # 如果还没找到起始位置，继续搜索
-            if not found_cursor:
-                if tool.name == cursor:
-                    found_cursor = True
-                else:
-                    continue
-
-            # 检查大小
-            tool_json = tool.to_json()
-            tool_size = len(json.dumps(tool_json))
-
-            if total_size + tool_size + 100 > max_payload_size:
-                next_cursor = tool.name
-                break
-
-            tools_json.append(tool_json)
-            total_size += tool_size
-
-        result = {"tools": tools_json}
-        if next_cursor:
-            result["nextCursor"] = next_cursor
-
-        await self._reply_result(request_id, result)
-
-    async def _handle_tool_call(self, request_id: int, params: dict[str, Any]):
-        """
-        处理工具调用请求.
-        """
-        logger.info(f"[MCP] 收到工具调用请求! ID={request_id}, 参数={params}")
-
-        tool_name = params.get("name")
-        if not tool_name:
-            await self._reply_error(request_id, "Missing tool name")
-            return
-
-        logger.info(f"[MCP] 尝试调用工具: {tool_name}")
-
-        if tool_name in self._disabled_tool_names():
-            await self._reply_error(request_id, f"Tool disabled: {tool_name}")
-            return
-
-        # 查找工具
-        tool = None
-        for t in self.tools:
-            if t.name == tool_name:
-                tool = t
-                break
-
-        if not tool:
-            await self._reply_error(request_id, f"Unknown tool: {tool_name}")
-            return
-
-        # 获取参数
-        arguments = params.get("arguments", {})
-
-        logger.info(f"[MCP] 开始执行工具 {tool_name}, 参数: {arguments}")
-
-        # 异步调用工具
-        try:
-            result = await tool.call(arguments)
-            if tool.sensitive_result:
-                logger.info(
-                    "[MCP] Sensitive tool %s completed; result omitted from log "
-                    "(%d characters)",
-                    tool_name,
-                    len(result),
-                )
-            else:
-                logger.info(f"[MCP] 工具 {tool_name} 执行成功，结果: {result}")
-            await self._reply_result(request_id, json.loads(result))
-        except Exception as e:
-            logger.error(f"[MCP] 工具 {tool_name} 执行失败: {e}", exc_info=True)
-            await self._reply_error(request_id, str(e))
-
-    async def _parse_capabilities(self, capabilities):
-        """
-        解析capabilities.
-        """
-        vision = capabilities.get("vision", {})
-        if vision and isinstance(vision, dict):
-            url = vision.get("url")
-            token = vision.get("token")
-            if url:
-                camera = self._camera
-                if camera is None:
-                    from src.mcp.tools.camera import create_camera
-
-                    camera = create_camera()
-                    self._camera = camera
-                camera.set_explain_url(url)
-                if token:
-                    camera.set_explain_token(token)
-                logger.info(f"Vision service configured with URL: {url}")
-
-    async def _reply_result(self, request_id: int, result: Any):
-        """
-        发送成功响应.
-        """
-        payload = {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "result": result,
-        }
-
-        result_len = len(json.dumps(result))
-        logger.info(f"[MCP] 发送成功响应: ID={request_id}, 结果长度={result_len}")
-
-        callback = self._request_send_callback.get() or self._send_callback
-        if callback:
-            await callback(json.dumps(payload))
-        else:
-            logger.error("[MCP] 发送回调未设置!")
-
-    async def _reply_error(self, request_id: int, message: str):
-        """
-        发送错误响应.
-        """
-        payload = {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "error": {"code": -32603, "message": message},
-        }
-
-        logger.error(f"[MCP] 发送错误响应: ID={request_id}, 错误={message}")
-
-        callback = self._request_send_callback.get() or self._send_callback
-        if callback:
-            await callback(json.dumps(payload))
+    async def handle_message(
+        self,
+        message: str | dict[str, Any],
+        send_callback: Callable | None = None,
+    ):
+        """Handle incoming MCP message (alias for parse_message)."""
+        await self.parse_message(message, send_callback=send_callback)

@@ -15,9 +15,21 @@ def test_main_model_defaults_to_conversational_mode():
 def test_emotion_aliases_resolve_to_generated_ren_avatar():
     service = EmotionService()
 
+    # Static image emotions
     assert service.get_emotion_url("happy").endswith("/ren_avatar/happy.png")
     assert service.get_emotion_url("shocked").endswith("/ren_avatar/alert.png")
     assert service.get_emotion_url("sad").endswith("/ren_avatar/concerned.png")
+
+    # High-definition video loop states
+    assert service.get_emotion_url("neutral").endswith("/ren_avatar/videos/neutral.mp4")
+    assert service.get_emotion_url("speaking").endswith("/ren_avatar/videos/speaking.mp4")
+    assert service.get_emotion_url("listening").endswith("/ren_avatar/videos/listening.mp4")
+    assert service.get_emotion_url("thinking").endswith("/ren_avatar/videos/thinking.mp4")
+    assert service.get_emotion_url("left").endswith("/ren_avatar/videos/turn_left.mp4")
+    assert service.get_emotion_url("right").endswith("/ren_avatar/videos/turn_right.mp4")
+    assert service.get_emotion_url("gmail").endswith("/ren_avatar/videos/searching_gmail.mp4")
+    assert service.get_emotion_url("tools").endswith("/ren_avatar/videos/searching_tools.mp4")
+    assert service.get_emotion_url("waiting").endswith("/ren_avatar/videos/waiting.mp4")
 
 
 def test_presenter_uses_live_listening_and_speaking_states():
