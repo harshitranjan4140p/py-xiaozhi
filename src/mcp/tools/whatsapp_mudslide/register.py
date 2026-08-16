@@ -53,6 +53,29 @@ def register_whatsapp_mudslide_tools(
             svc.send_voice_note_payload,
         ),
         McpTool(
+            "self.whatsapp.send_screenshot",
+            "Capture the desktop screen and send the screenshot image directly via WhatsApp to a contact, phone number, or 'me'.",
+            PropertyList(
+                [
+                    Property("recipient", PropertyType.STRING, default_value="me"),
+                    Property("caption", PropertyType.STRING, default_value="📸 Screenshot from my desktop"),
+                ]
+            ),
+            svc.send_screenshot_payload,
+        ),
+        McpTool(
+            "self.whatsapp.send_link",
+            "Send a formatted URL or website link with preview description to a WhatsApp contact.",
+            PropertyList(
+                [
+                    Property("recipient", PropertyType.STRING, default_value="me"),
+                    Property("url", PropertyType.STRING),
+                    Property("caption", PropertyType.STRING, default_value=""),
+                ]
+            ),
+            svc.send_link_payload,
+        ),
+        McpTool(
             "self.whatsapp.status",
             "Check if WhatsApp is linked and logged in via Mudslide.",
             PropertyList([]),
@@ -68,4 +91,4 @@ def register_whatsapp_mudslide_tools(
 
     for tool in tools:
         add_tool(tool)
-    logger.info("Registered 5 Headless WhatsApp Mudslide MCP tools")
+    logger.info("Registered 7 Headless WhatsApp Mudslide MCP tools")

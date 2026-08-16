@@ -267,9 +267,28 @@ class ScreenshotCamera(BaseCamera):
         """
         try:
             import ctypes
-            import ctypes.wintypes
-
             from PIL import Image
+
+            class _BITMAPINFOHEADER(ctypes.Structure):
+                _fields_ = [
+                    ("biSize", ctypes.c_uint32),
+                    ("biWidth", ctypes.c_int32),
+                    ("biHeight", ctypes.c_int32),
+                    ("biPlanes", ctypes.c_uint16),
+                    ("biBitCount", ctypes.c_uint16),
+                    ("biCompression", ctypes.c_uint32),
+                    ("biSizeImage", ctypes.c_uint32),
+                    ("biXPelsPerMeter", ctypes.c_int32),
+                    ("biYPelsPerMeter", ctypes.c_int32),
+                    ("biClrUsed", ctypes.c_uint32),
+                    ("biClrImportant", ctypes.c_uint32),
+                ]
+
+            class _BITMAPINFO(ctypes.Structure):
+                _fields_ = [
+                    ("bmiHeader", _BITMAPINFOHEADER),
+                    ("bmiColors", ctypes.c_uint32 * 3),
+                ]
 
             logger.debug(
                 f"Capturing screenshot with Windows API, display_id: {display_id}"
@@ -277,11 +296,16 @@ class ScreenshotCamera(BaseCamera):
 
             # 获取虚拟屏幕尺寸（包括所有显示器）
             user32 = ctypes.windll.user32
-            # SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN
             virtual_left = user32.GetSystemMetrics(76)  # SM_XVIRTUALSCREEN
             virtual_top = user32.GetSystemMetrics(77)  # SM_YVIRTUALSCREEN
             virtual_width = user32.GetSystemMetrics(78)  # SM_CXVIRTUALSCREEN
             virtual_height = user32.GetSystemMetrics(79)  # SM_CYVIRTUALSCREEN
+
+            if virtual_width <= 0 or virtual_height <= 0:
+                virtual_width = user32.GetSystemMetrics(0)
+                virtual_height = user32.GetSystemMetrics(1)
+                virtual_left = 0
+                virtual_top = 0
 
             screensize = (virtual_width, virtual_height)
             screen_offset = (virtual_left, virtual_top)
@@ -308,8 +332,8 @@ class ScreenshotCamera(BaseCamera):
             )
 
             # 获取位图数据
-            bmpinfo = ctypes.wintypes.BITMAPINFO()
-            bmpinfo.bmiHeader.biSize = ctypes.sizeof(ctypes.wintypes.BITMAPINFOHEADER)
+            bmpinfo = _BITMAPINFO()
+            bmpinfo.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
             bmpinfo.bmiHeader.biWidth = screensize[0]
             bmpinfo.bmiHeader.biHeight = -screensize[1]  # 负值表示从上到下
             bmpinfo.bmiHeader.biPlanes = 1

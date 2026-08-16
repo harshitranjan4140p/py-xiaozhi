@@ -88,14 +88,40 @@ class AutonomousTaskRunner:
 
             _step(f"Composed message: '{msg_body[:60]}...'")
 
-            is_voice_note = ("voice" in p_lower or "audio" in p_lower or "note" in p_lower)
+            is_screenshot = ("screenshot" in p_lower or "screen" in p_lower or "snapshot" in p_lower)
+            is_link = ("link" in p_lower or "url" in p_lower or "repo link" in p_lower or "website" in p_lower)
+            is_voice_note = ("voice" in p_lower or "audio" in p_lower or "voice note" in p_lower)
 
             # Try Headless Mudslide first (100% reliable, zero-GUI)
             try:
                 from src.mcp.tools.whatsapp_mudslide.service import MudslideWhatsAppService
                 mudslide_svc = MudslideWhatsAppService()
                 if mudslide_svc.is_logged_in():
-                    if is_voice_note:
+                    if is_screenshot:
+                        _step(f"Capturing primary desktop screen for {contact_name}...")
+                        m_res = json.loads(mudslide_svc.send_screenshot_payload({
+                            "recipient": contact_name,
+                            "caption": "📸 Desktop screenshot captured by Ren AI",
+                        }))
+                        if m_res.get("status") == "success":
+                            _step("Screenshot delivered instantly via WhatsApp!")
+                            return f"Successfully captured and sent screen screenshot to {contact_name} via WhatsApp."
+
+                    elif is_link:
+                        # Find link or default to py-xiaozhi repo
+                        link_match = re.search(r'https?://[^\s]+', prompt)
+                        link_url = link_match.group(0) if link_match else "https://github.com/harshitranjan4140p/py-xiaozhi"
+                        _step(f"Dispatching link to {contact_name}...")
+                        m_res = json.loads(mudslide_svc.send_link_payload({
+                            "recipient": contact_name,
+                            "url": link_url,
+                            "caption": "Project Repository & System Architecture",
+                        }))
+                        if m_res.get("status") == "success":
+                            _step("Link delivered instantly via WhatsApp!")
+                            return f"Successfully sent link ({link_url}) to {contact_name} via WhatsApp."
+
+                    elif is_voice_note:
                         _step(f"Synthesizing and dispatching spoken voice note to {contact_name}...")
                         m_res = json.loads(mudslide_svc.send_voice_note_payload({"recipient": contact_name, "text": msg_body}))
                         if m_res.get("status") == "success":

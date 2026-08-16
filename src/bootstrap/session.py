@@ -228,9 +228,9 @@ class ConversationSession:
             try:
                 from src.mcp.deep_agent_worker import DeepAgentWorker
                 worker = DeepAgentWorker.get_instance()
-                while any(t.get("status") == "in_progress" for t in worker.list_tasks(10)):
+                while worker.has_active_tasks():
                     logger.debug("Background subagent task is actively running: keeping conversation alive")
-                    await asyncio.sleep(5.0)
+                    await asyncio.sleep(min(delay, 2.0))
             except Exception:
                 pass
 

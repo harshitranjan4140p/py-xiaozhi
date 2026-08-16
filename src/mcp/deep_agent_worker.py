@@ -38,6 +38,18 @@ class DeepAgentWorker:
         """Inject EventBus for live GUI/QML activity broadcasting."""
         self._event_bus = event_bus
 
+    def clear_tasks(self) -> None:
+        """Clear all tasks (useful for test resets)."""
+        self._tasks.clear()
+
+    def has_active_tasks(self) -> bool:
+        """Check if any task created in the last 120 seconds is actively running."""
+        now = time.time()
+        return any(
+            t.get("status") == "in_progress" and (now - t.get("created_at", 0)) < 120
+            for t in self._tasks.values()
+        )
+
     def submit_task(
         self,
         prompt: str,

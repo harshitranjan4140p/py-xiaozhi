@@ -25,10 +25,15 @@ class BaseCamera(ABC):
         self.jpeg_data = {"buf": b"", "len": 0}  # 图像的JPEG字节数据  # 字节数据长度
 
         # 从配置中读取相机参数（采集细节由 capture_backend 统一读取）
-        config = get_config()
-        self.camera_index = config.get_config("CAMERA.camera_index", 0)
-        self.frame_width = config.get_config("CAMERA.frame_width", 640)
-        self.frame_height = config.get_config("CAMERA.frame_height", 480)
+        try:
+            config = get_config()
+            self.camera_index = config.get_config("CAMERA.camera_index", 0)
+            self.frame_width = config.get_config("CAMERA.frame_width", 640)
+            self.frame_height = config.get_config("CAMERA.frame_height", 480)
+        except Exception:
+            self.camera_index = 0
+            self.frame_width = 640
+            self.frame_height = 480
 
     def capture_frame(self) -> bool:
         """使用可插拔后端采集一帧 JPEG（OpenCV/V4L2 或 picamera2）.

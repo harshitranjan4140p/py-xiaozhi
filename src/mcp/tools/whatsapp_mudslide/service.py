@@ -15,6 +15,7 @@ from typing import Any
 
 from src.logging import get_logger
 from src.memory.memory_manager import MemoryManager
+from .contact_matcher import ContactMatcher
 
 logger = get_logger()
 
@@ -29,6 +30,7 @@ class MudslideWhatsAppService:
     def __init__(self) -> None:
         self.executable = self._find_mudslide_path()
         self.mem_manager = MemoryManager.get_instance()
+        self.matcher = ContactMatcher()
 
     @staticmethod
     def _find_mudslide_path() -> str:
@@ -112,10 +114,11 @@ class MudslideWhatsAppService:
         if not message:
             return _json({"status": "error", "message": "Message body is required"})
 
-        # Resolve contact from memory if given as name
-        target = self._resolve_target(recipient)
+        target_res = self.matcher.resolve_contact(recipient)
+        target = target_res.get("target", "me")
+        matched_name = target_res.get("name", recipient)
 
-        logger.info("Mudslide sending message to target '%s'...", target)
+        logger.info("Mudslide sending message to target '%s' (%s)...", target, matched_name)
         try:
             res = subprocess.run(
                 [self.executable, "send", target, message],
@@ -131,7 +134,8 @@ class MudslideWhatsAppService:
                 return _json({
                     "status": "success",
                     "action": "sent_whatsapp_message",
-                    "recipient": target,
+                    "recipient": matched_name,
+                    "target_phone": target,
                     "message": message,
                     "output": (res.stdout or "").strip(),
                 })
@@ -147,13 +151,80 @@ class MudslideWhatsAppService:
             logger.error("Mudslide execution error: %s", e)
             return _json({"status": "error", "message": str(e)})
 
+    def send_screenshot_payload(self, args: dict[str, Any]) -> str:
+        """Capture the user's primary screen and send it as a WhatsApp image in the background."""
+        recipient = str(args.get("recipient") or args.get("contact") or "me").strip()
+        caption = str(args.get("caption") or "Here is the screenshot from my screen.").strip()
+
+        target_res = self.matcher.resolve_contact(recipient)
+        target = target_res.get("target", "me")
+        matched_name = target_res.get("name", recipient)
+
+        # 1. Capture screen using ScreenshotCamera / Win32 GDI
+        import tempfile
+        from src.mcp.tools.screenshot.screenshot_camera import ScreenshotCamera
+        temp_img = os.path.join(tempfile.gettempdir(), f"ren_screen_{os.getpid()}.jpg")
+
+        try:
+            cam = ScreenshotCamera()
+            img_bytes = cam.capture()
+            if not img_bytes:
+                return _json({"status": "error", "message": "Failed to capture desktop screenshot"})
+            with open(temp_img, "wb") as f:
+                f.write(img_bytes)
+
+            # 2. Dispatch via Mudslide send-image
+            cmd = [self.executable, "send-image", target, temp_img, "--caption", caption]
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=40,
+                shell=True,
+            )
+            if res.returncode == 0:
+                logger.info("Mudslide successfully delivered screenshot to %s", matched_name)
+                return _json({
+                    "status": "success",
+                    "action": "sent_whatsapp_screenshot",
+                    "recipient": matched_name,
+                    "target_phone": target,
+                    "caption": caption,
+                })
+            return _json({"status": "error", "message": (res.stderr or res.stdout or "").strip()})
+        except Exception as e:
+            return _json({"status": "error", "message": str(e)})
+        finally:
+            try:
+                if os.path.exists(temp_img):
+                    os.remove(temp_img)
+            except Exception:
+                pass
+
+    def send_link_payload(self, args: dict[str, Any]) -> str:
+        """Send a formatted link / URL with preview text to a WhatsApp contact."""
+        recipient = str(args.get("recipient") or args.get("contact") or "me").strip()
+        url = str(args.get("url") or args.get("link") or "").strip()
+        caption = str(args.get("caption") or args.get("description") or "").strip()
+
+        if not url:
+            return _json({"status": "error", "message": "Link URL is required"})
+
+        full_message = f"{caption}\n🔗 {url}" if caption else f"🔗 {url}"
+        return self.send_message_payload({"recipient": recipient, "message": full_message})
+
     def send_file_payload(self, args: dict[str, Any]) -> str:
         """Send a document or image file via WhatsApp in the background."""
         recipient = str(args.get("recipient") or args.get("contact") or "").strip()
         file_path = str(args.get("file_path") or "").strip()
         caption = str(args.get("caption") or "").strip()
 
-        target = self._resolve_target(recipient)
+        target_res = self.matcher.resolve_contact(recipient)
+        target = target_res.get("target", "me")
+        matched_name = target_res.get("name", recipient)
+
         path_obj = Path(file_path)
         if not path_obj.exists():
             return _json({"status": "error", "message": f"File not found: {file_path}"})
@@ -176,7 +247,7 @@ class MudslideWhatsAppService:
                 return _json({
                     "status": "success",
                     "action": "sent_whatsapp_file",
-                    "recipient": target,
+                    "recipient": matched_name,
                     "file": str(path_obj),
                 })
             return _json({"status": "error", "message": (res.stderr or res.stdout or "").strip()})
@@ -193,7 +264,9 @@ class MudslideWhatsAppService:
         if not text:
             return _json({"status": "error", "message": "Voice note text is required"})
 
-        target = self._resolve_target(recipient)
+        target_res = self.matcher.resolve_contact(recipient)
+        target = target_res.get("target", "me")
+        matched_name = target_res.get("name", recipient)
 
         # 1. Synthesize audio file via Windows SAPI and convert to MP3
         import tempfile
@@ -234,13 +307,14 @@ class MudslideWhatsAppService:
                 shell=True,
             )
             if res.returncode == 0:
-                logger.info("Mudslide successfully delivered voice note to %s", target)
+                logger.info("Mudslide successfully delivered voice note to %s", matched_name)
                 return _json({
                     "status": "success",
                     "action": "sent_whatsapp_voice_note",
-                    "recipient": target,
+                    "recipient": matched_name,
+                    "target_phone": target,
                     "spoken_text": text,
-                    "note": f"Spoken voice note delivered to {target} on WhatsApp.",
+                    "note": f"Spoken voice note delivered to {matched_name} on WhatsApp.",
                 })
             return _json({"status": "error", "message": (res.stderr or res.stdout or "").strip()})
         except Exception as e:
@@ -252,27 +326,3 @@ class MudslideWhatsAppService:
                         os.remove(p)
                 except Exception:
                     pass
-
-    def _resolve_target(self, recipient: str) -> str:
-        """Resolve recipient name to phone number or 'me'."""
-        if recipient.lower() in ("me", "self", "myself"):
-            return "me"
-
-        digits = "".join(c for c in recipient if c.isdigit())
-        if len(digits) >= 10:
-            return digits
-
-        # Search contacts in Mem0
-        try:
-            memories = self.mem_manager.recall(query=recipient, category="contacts")
-            for m in memories:
-                content = m.get("content", "")
-                mem_digits = "".join(c for c in content if c.isdigit())
-                if len(mem_digits) >= 10:
-                    logger.info("Resolved contact '%s' to phone '%s' from memory", recipient, mem_digits)
-                    return mem_digits
-        except Exception:
-            pass
-
-        logger.info("Contact '%s' has no phone number in memory; routing voice note/message to 'me'", recipient)
-        return "me"
