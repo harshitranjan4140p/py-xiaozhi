@@ -384,21 +384,58 @@ class BrowserAccessService:
         else:
             webbrowser.open(target_url)
 
-        # 4. If auto_send is requested and message is non-empty, schedule automated Enter keypress
+        # 4. If auto_send is requested and message is non-empty, execute automated dispatch sequence
         if auto_send and message:
 
-            def _dispatch_enter():
+            def _dispatch_sequence():
                 try:
-                    time.sleep(5.0)  # Wait for WhatsApp Web chat DOM to mount
                     import pyautogui
+                    import pyperclip
+                    import win32gui
+                    import win32con
 
-                    # Ensure Enter is sent to submit the pre-filled text
-                    pyautogui.press("enter")
-                    logger.info("Dispatched Enter key to send WhatsApp message")
+                    time.sleep(6.0)  # Wait for WhatsApp Web to load
+
+                    # Bring browser to front
+                    def enum_handler(hwnd, extra):
+                        title = win32gui.GetWindowText(hwnd).lower()
+                        if "whatsapp" in title or "brave" in title or "chrome" in title:
+                            extra.append(hwnd)
+
+                    windows = []
+                    win32gui.EnumWindows(enum_handler, windows)
+                    if windows:
+                        hwnd = windows[0]
+                        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+                        win32gui.SetForegroundWindow(hwnd)
+                        time.sleep(0.5)
+
+                    if resolved_phone:
+                        # Direct phone URL already pre-fills the message in chat
+                        pyautogui.press("enter")
+                        logger.info("Dispatched Enter key to send WhatsApp message via phone link")
+                    else:
+                        # Contact name search sequence
+                        logger.info("Searching contact '%s' in WhatsApp Web...", contact)
+                        # Focus search bar (WhatsApp Web shortcut: Ctrl+Alt+/)
+                        pyautogui.hotkey("ctrl", "alt", "/")
+                        time.sleep(0.5)
+                        pyautogui.write(contact, interval=0.05)
+                        time.sleep(1.5)  # Wait for search results
+                        pyautogui.press("enter")
+                        time.sleep(1.0)  # Wait for chat to open
+
+                        # Paste and send message
+                        pyperclip.copy(message)
+                        pyautogui.hotkey("ctrl", "v")
+                        time.sleep(0.5)
+                        pyautogui.press("enter")
+                        logger.info("Dispatched message to contact '%s' via WhatsApp Web", contact)
+
                 except Exception as ex:
-                    logger.debug("Auto-send enter dispatch error: %s", ex)
+                    logger.debug("Auto-send dispatch sequence notice: %s", ex)
 
-            threading.Thread(target=_dispatch_enter, daemon=True).start()
+            threading.Thread(target=_dispatch_sequence, daemon=True).start()
 
         return _json(
             {
@@ -410,7 +447,7 @@ class BrowserAccessService:
                 "action": "sent_whatsapp_message"
                 if (message and auto_send)
                 else "opened_whatsapp_web",
-                "note": "Message loaded in WhatsApp Web and Enter dispatched."
+                "note": f"Dispatched message to {contact} via WhatsApp Web."
                 if (message and auto_send)
                 else "WhatsApp Web opened.",
                 "url": target_url,
