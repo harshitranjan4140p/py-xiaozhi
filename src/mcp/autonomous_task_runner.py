@@ -41,13 +41,22 @@ class AutonomousTaskRunner:
                 on_progress(msg)
 
         # ---------------------------------------------------------------------
-        # 1. WhatsApp Web Automation
+        # 1. WhatsApp Automation (STRICT: Only triggers on explicit command & requires explicit recipient)
         # ---------------------------------------------------------------------
-        if "whatsapp" in p_lower or task_type == "whatsapp" or "message" in p_lower:
+        is_whatsapp_intent = (
+            task_type == "whatsapp"
+            or "whatsapp" in p_lower
+            or bool(re.search(r"\b(?:send (?:a )?(?:text|voice note|screenshot|message) to|text [a-z0-9_]+ on whatsapp)\b", p_lower))
+        )
+        if is_whatsapp_intent:
             _step("Analyzing WhatsApp request and resolving contact information...")
 
-            # Extract contact name
+            # Extract contact name - NEVER default to anyone
             contact_name = self._extract_contact_name(prompt)
+            if not contact_name:
+                _step("No recipient specified. WhatsApp action aborted.")
+                return "WhatsApp message not sent: No recipient contact was specified in your command. Please specify who you want to message (e.g., 'Send WhatsApp to Sid')."
+
             _step(f"Target contact identified: {contact_name}")
 
             # Check if user asked to "tell everything about me / intro"
@@ -258,18 +267,21 @@ class AutonomousTaskRunner:
         context_data = " ".join([m.get("content", "") for m in mem_results[:3]])
         return f"Completed research on '{prompt}'. Findings: {context_data or 'Task processed successfully.'}"
 
-    def _extract_contact_name(self, text: str) -> str:
+    def _extract_contact_name(self, text: str) -> str | None:
         """Extract recipient name from natural language prompt."""
         patterns = [
-            r"to\s+([A-Za-z0-9_]+)",
-            r"message\s+([A-Za-z0-9_]+)",
-            r"send\s+([A-Za-z0-9_]+)",
-            r"contact\s+([A-Za-z0-9_]+)",
+            r"\bto\s+([A-Za-z0-9_]+)",
+            r"\bmessage\s+([A-Za-z0-9_]+)",
+            r"\bcontact\s+([A-Za-z0-9_]+)",
+            r"\btell\s+([A-Za-z0-9_]+)",
+            r"\btext\s+([A-Za-z0-9_]+)",
         ]
         for pat in patterns:
             match = re.search(pat, text, re.IGNORECASE)
             if match:
                 candidate = match.group(1).strip()
-                if candidate.lower() not in ("a", "the", "this", "that", "whatsapp", "him", "her", "them"):
+                if candidate.lower() not in (
+                    "a", "the", "this", "that", "whatsapp", "him", "her", "them", "me", "someone", "anyone", "saying"
+                ):
                     return candidate
-        return "Sid"
+        return None

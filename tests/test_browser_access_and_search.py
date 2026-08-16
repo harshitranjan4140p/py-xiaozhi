@@ -60,3 +60,19 @@ def test_autonomous_task_runner_amazon_and_research():
     with patch("src.mcp.tools.web_access.service.search_web", new=AsyncMock(return_value=mock_search_results)):
         res_res = asyncio.run(runner.execute_task("do research on autonomous AI agents", "research"))
         assert "AI Agents in 2026" in res_res
+
+
+def test_no_accidental_whatsapp_dispatch():
+    runner = AutonomousTaskRunner()
+
+    # 1. Non-explicit command mentioning "message" MUST NOT trigger WhatsApp
+    with patch("src.mcp.tools.whatsapp_mudslide.service.MudslideWhatsAppService.send_message_payload") as mock_send:
+        res = asyncio.run(runner.execute_task("Did I get any new message?", "general"))
+        mock_send.assert_not_called()
+        assert "Completed research" in res or "Task processed" in res
+
+    # 2. WhatsApp without contact name MUST NOT send to Sid
+    with patch("src.mcp.tools.whatsapp_mudslide.service.MudslideWhatsAppService.send_message_payload") as mock_send:
+        res_no_contact = asyncio.run(runner.execute_task("Send a WhatsApp message saying test", "whatsapp"))
+        mock_send.assert_not_called()
+        assert "No recipient contact was specified" in res_no_contact
