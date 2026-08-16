@@ -149,25 +149,9 @@ class McpServer:
             tool_owner=self._plugin_tool_owner,
         )
 
-    def add_front_conductor_tools(self):
+    def add_front_conductor_tools(self, music_player=None, volume_controller=None):
         """Register direct FastMCP tools for Level 1 Front Voice AI (Single Ultra-Aware Brain)."""
-        original_tools = self.tools.copy()
-        self.tools.clear()
-
-        from src.mcp.tools.capabilities import register_capability_tools
-        from src.mcp.tools.context import register_context_tools
-        from src.mcp.tools.mem0_memory import register_mem0_tools
-        from src.mcp.tools.scheduler import register_scheduler_tools
-        from src.mcp.tools.time_tools import register_time_tools
-        from src.mcp.tools.whatsapp_mudslide import register_whatsapp_mudslide_tools
-
-        register_context_tools(self.add_tool)
-        register_capability_tools(self.add_tool)
-        register_mem0_tools(self.add_tool)
-        register_time_tools(self.add_tool, self._timer_service)
-        register_scheduler_tools(self.add_tool)
-        register_whatsapp_mudslide_tools(self.add_tool)
-        self.tools.extend(original_tools)
+        self.add_common_tools(music_player=music_player, volume_controller=volume_controller)
 
     def add_common_tools(self, music_player=None, volume_controller=None):
         """Register all common tool packages."""
@@ -192,6 +176,7 @@ class McpServer:
         from src.mcp.tools.public_apis import register_public_api_tools
         from src.mcp.tools.qol_tools import register_qol_tools
         from src.mcp.tools.scheduler import register_scheduler_tools
+        from src.mcp.tools.screenshot import register_screenshot_tools
         from src.mcp.tools.security_audit import register_security_audit_tools
         from src.mcp.tools.time_tools import register_time_tools
         from src.mcp.tools.volume import register_volume_tools
@@ -211,6 +196,7 @@ class McpServer:
         register_browser_tools(self.add_tool)
         register_browser_use_tools(self.add_tool)
         register_whatsapp_mudslide_tools(self.add_tool)
+        register_screenshot_tools(self.add_tool)
         register_windows_tools(self.add_tool)
         register_computer_use_tools(self.add_tool)
         register_omniparser_tools(self.add_tool)

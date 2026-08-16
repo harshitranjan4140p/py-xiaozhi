@@ -47,8 +47,8 @@ class McpPlugin(Plugin):
 
         try:
             server.set_send_callback(_send)
-            server.add_front_conductor_tools()
-            logger.info("Front Voice Conductor tools registered (delegation & context only)")
+            server.add_common_tools(self._music_player)
+            logger.info("All Unified FastMCP tools registered successfully")
         except Exception as e:
             logger.error(f"MCP 工具注册失败: {e}", exc_info=True)
 

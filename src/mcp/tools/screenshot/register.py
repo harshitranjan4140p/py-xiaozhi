@@ -101,7 +101,7 @@ def register_screenshot_tools(
             ),
             PropertyList(
                 [
-                    Property("question", PropertyType.STRING),
+                    Property("question", PropertyType.STRING, default_value=""),
                     Property("display", PropertyType.STRING, default_value=""),
                 ]
             ),
@@ -109,4 +109,18 @@ def register_screenshot_tools(
             sensitive_result=True,
         )
     )
-    logger.info("已注册 take_screenshot（无全局单例）")
+    add_tool(
+        McpTool(
+            "self.camera.screenshot",
+            "Capture and visually inspect what is on the user's desktop screen.",
+            PropertyList(
+                [
+                    Property("question", PropertyType.STRING, default_value=""),
+                    Property("display", PropertyType.STRING, default_value=""),
+                ]
+            ),
+            take_screenshot,
+            sensitive_result=True,
+        )
+    )
+    logger.info("已注册 take_screenshot & self.camera.screenshot")
