@@ -54,18 +54,23 @@ class AutonomousTaskRunner:
             if "about me" in p_lower or "everything" in p_lower or "knows" in p_lower:
                 _step("Gathering user profile and knowledge base from Mem0...")
                 memories = self.mem_manager.list_all()
-                for m in memories[:8]:
+                for m in memories:
                     content = m.get("content", "")
-                    if "capabilities" not in content.lower():
+                    category = m.get("category", "")
+                    if (
+                        "capabilities" not in content.lower()
+                        and "task result" not in content.lower()
+                        and category not in ("subagent_task_results", "system_capabilities")
+                    ):
                         profile_facts.append(content)
 
             # Synthesize message body
             if "about me" in p_lower or "intro" in p_lower:
-                facts_str = " ".join(profile_facts[:3]) if profile_facts else "working on next-generation AI and automation systems"
+                facts_str = "; ".join(profile_facts[:3]) if profile_facts else "working on advanced AI, software engineering, and financial independence"
                 msg_body = (
-                    f"Hey {contact_name}! Ren here. Harshit asked me to reach out and say hello! "
+                    f"Hey {contact_name}! Ren here. Harshit asked me to reach out and introduce myself. "
                     f"I'm Ren, his AI companion and desktop conductor. "
-                    f"A bit about Harshit: he's {facts_str}. "
+                    f"A bit about Harshit from my memory: {facts_str}. "
                     "Looking forward to connecting!"
                 )
             else:
