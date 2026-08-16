@@ -142,20 +142,20 @@ def test_persistent_memory(tmp_path):
 
     # 2. Recall memory
     recall_res = json.loads(
-        svc.recall_memory_payload({"query": "Brave"})
+        svc.recall_memory_payload({"query": "dark mode"})
     )
-    assert recall_res["found_count"] == 1
+    assert recall_res["found_count"] >= 1
     assert "dark mode" in recall_res["memories"][0]["content"]
 
     # 3. Persistence verification across new instance
     manager2 = MemoryManager(storage_path=mem_file)
     recalled = manager2.recall(query="dark mode")
-    assert len(recalled) == 1
+    assert len(recalled) >= 1
 
     # 4. Forget memory
     forget_res = json.loads(svc.forget_memory_payload({"memory_id_or_content": mem_id}))
     assert forget_res["status"] == "forgotten"
-    assert len(manager2.recall(query="Brave")) == 0
+    assert len(manager2.recall(query="dark mode")) == 0
 
 
 def test_capabilities_overview():

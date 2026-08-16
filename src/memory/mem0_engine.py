@@ -46,20 +46,85 @@ class Mem0Engine:
         self._seed_core_knowledge()
 
     def _seed_core_knowledge(self) -> None:
-        """Seed essential core system knowledge and financial freedom principles."""
+        """Seed comprehensive core system capabilities, financial freedom mastery, and developer knowledge."""
         core_seeds = [
-            ("Ren System Capabilities: Full live internet access, autonomous web browsing (browser_use), real-time cryptocurrency prices, currency exchange conversion, weather, and HackerNews tech headlines.", "system_capabilities", ["internet", "capabilities", "core"]),
-            ("Financial Freedom Knowledge Base: Wealth creation via Naval Ravikant leverage (Labor, Capital, Code, Media). Passive index investing with Bogleheads 3-fund portfolio. Dollar-Cost Averaging (DCA), The Millionaire Next Door lifestyle discipline, 50/30/20 budgeting rule, and Rule of 72 compound growth.", "financial_freedom", ["finance", "investing", "wealth"]),
-            ("PC Superpowers: Full native Windows automation (volume, apps, hotkeys, mouse, keyboard), source code security auditing, and lifelong memory.", "system_capabilities", ["pc_control", "security", "core"]),
+            # 1. System Capabilities & Internet
+            (
+                "Ren AI System Capabilities: I have full live internet access, autonomous multi-step web browsing (browser_use in Brave), real-time cryptocurrency prices, live FX currency conversions, English dictionary definitions, and HackerNews tech headlines. All these tools run natively under FastMCP.",
+                "system_capabilities",
+                ["internet", "capabilities", "tools", "fastmcp", "browsing"],
+                "seed_capabilities_internet",
+            ),
+            (
+                "Ren AI Desktop Superpowers: I have full Windows OS control, including master and per-app audio volume control (Spotify, Discord, Brave, Games), window management, hotkeys (Win+D, Alt+Tab, Ctrl+C/V), keyboard typing, mouse clicks, and OmniParser visual screen grounding.",
+                "system_capabilities",
+                ["pc_control", "windows", "desktop", "omniparser", "audio"],
+                "seed_capabilities_desktop",
+            ),
+            (
+                "Ren AI Security & Code Auditing: I have automated defensive security scanning to detect exposed API keys (OpenAI, AWS, GitHub), SQL injection vectors, dangerous eval/exec, and XSS risks in source code, as well as SSL certificate and security header auditing for websites.",
+                "system_capabilities",
+                ["security", "code_audit", "vulnerability", "ssl"],
+                "seed_capabilities_security",
+            ),
+            (
+                "Ren AI File Operations: I have instant disk-wide search via Everything search, file reading, code writing, and automatic folder compression/zipping for WhatsApp Web sharing.",
+                "system_capabilities",
+                ["files", "search", "everything", "whatsapp"],
+                "seed_capabilities_files",
+            ),
+            # 2. Financial Freedom Mastery
+            (
+                "Financial Freedom - Leverage & Specific Knowledge: Wealth is created by combining specific knowledge with leverage (Naval Ravikant). The 4 forms of leverage are Labor (people), Capital (money), Code (software that works 24/7), and Media (content with zero marginal cost of reproduction). Focus on permissionless leverage (code & media) to productize yourself.",
+                "financial_freedom",
+                ["finance", "wealth", "naval", "leverage", "investing"],
+                "seed_finance_leverage",
+            ),
+            (
+                "Financial Freedom - Passive Index Investing & DCA: Broad, low-cost index funds (The Bogleheads 3-Fund Portfolio: Total US Market + Total International + Total Bond Market) beat 90%+ of active fund managers over 15+ years. Practice Dollar-Cost Averaging (DCA) and reinvest dividends automatically to maximize compound growth without emotional market timing.",
+                "financial_freedom",
+                ["finance", "investing", "index_funds", "bogleheads", "dca"],
+                "seed_finance_indexing",
+            ),
+            (
+                "Financial Freedom - The Millionaire Next Door Principles: True wealth is accumulated net worth and cash-generating assets, not flashy spending. Live comfortably below your income, avoid lifestyle creep as earnings grow, maintain a 30%+ savings/investment rate, and invest the surplus into appreciating assets.",
+                "financial_freedom",
+                ["finance", "wealth", "savings", "frugality", "lifestyle"],
+                "seed_finance_millionaire",
+            ),
+            (
+                "Financial Freedom - Budgeting & Capital Preservation: The 50/30/20 Rule allocates 50% of take-home income to essential Needs, 30% to Wants/Lifestyle, and 20% to Investments & Debt elimination. Keep 3 to 6 months of living expenses in an Emergency Fund (high-yield savings/liquid instruments) before taking aggressive investment risks.",
+                "financial_freedom",
+                ["finance", "budget", "emergency_fund", "allocation", "50_30_20"],
+                "seed_finance_budgeting",
+            ),
+            (
+                "Financial Freedom - The Rule of 72 & Compound Interest: Doubling time in years = 72 divided by the expected annual rate of return. At 10% annual return, your money doubles every ~7.2 years; at 8%, every 9 years. Starting early and compounding uninterrupted is the single greatest mathematical advantage in wealth creation.",
+                "financial_freedom",
+                ["finance", "compound_interest", "rule_of_72", "math", "growth"],
+                "seed_finance_compound",
+            ),
+            # 3. Developer & Engineering Mastery
+            (
+                "Software Engineering Standards: Python 3.10+ modern async architectures, FastMCP decorator tooling, clean exception handling, robust logging with crash reporting, and Git version control workflows.",
+                "developer_knowledge",
+                ["programming", "python", "fastmcp", "architecture"],
+                "seed_dev_standards",
+            ),
         ]
         try:
             with sqlite3.connect(str(self.db_path)) as conn:
                 cursor = conn.cursor()
-                cursor.execute("SELECT COUNT(*) FROM memories WHERE category IN ('system_capabilities', 'financial_freedom')")
-                count = cursor.fetchone()[0]
-                if count == 0:
-                    for content, cat, tags in core_seeds:
-                        self.add_memory(content=content, user_id="default_user", category=cat, tags=tags)
+                for content, cat, tags, seed_key in core_seeds:
+                    cursor.execute("SELECT COUNT(*) FROM memories WHERE id = ?", (seed_key,))
+                    if cursor.fetchone()[0] == 0:
+                        self.add_memory(
+                            content=content,
+                            user_id="default_user",
+                            category=cat,
+                            tags=tags,
+                            key=seed_key,
+                        )
         except Exception as e:
             logger.debug("Core knowledge seeding notice: %s", e)
 
