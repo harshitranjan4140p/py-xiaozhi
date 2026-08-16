@@ -50,6 +50,9 @@ class Events:
     SYSTEM_NOTICE = "system_notice"
     # Sub-agent live progress & HUD activity
     SUBAGENT_ACTIVITY = "subagent_activity"
+    # Autonomous Heartbeat & Time/Scheduler events
+    HEARTBEAT_TICK = "heartbeat_tick"
+    REMINDER_TRIGGERED = "reminder_triggered"
 
     # 音乐播放器事件
     MUSIC_STATE_CHANGED = "music_state_changed"  # 播放状态变化

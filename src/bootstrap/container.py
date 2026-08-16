@@ -53,6 +53,12 @@ class ServiceContainer:
         self.mcp_server = None
         self.music_player = None
 
+        from src.core.heartbeat_service import HeartbeatService
+        from src.core.scheduler import Scheduler
+
+        self.scheduler = Scheduler.get_instance()
+        self.heartbeat = HeartbeatService(self.event_bus, interval_seconds=15.0)
+
         # 会话控制（听/说/打断/TTS 回环）
         self.session = ConversationSession(
             state=self.state,
@@ -102,6 +108,9 @@ class ServiceContainer:
             await setup_plugins(self, mode, ctx, cmd)
             await self.plugins.start_all()
 
+            # Start Autonomous Heartbeat & Self-Awareness Service
+            await self.heartbeat.start()
+
             # 关键插件健康门闩：失败则退出，禁止 silent zombie
             health_error = check_critical_plugins(self.plugins)
             if health_error:
@@ -139,6 +148,7 @@ class ServiceContainer:
         logger.info("正在关闭 ServiceContainer...")
 
         try:
+            await self.heartbeat.stop()
             await self.resource_pool.shutdown()
             logger.info("ServiceContainer 关闭完成")
         except Exception as e:
