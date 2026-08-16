@@ -290,78 +290,70 @@ class ScreenshotCamera(BaseCamera):
                     ("bmiColors", ctypes.c_uint32 * 3),
                 ]
 
-            logger.debug(
-                f"Capturing screenshot with Windows API, display_id: {display_id}"
-            )
-
-            # 获取虚拟屏幕尺寸（包括所有显示器）
             user32 = ctypes.windll.user32
-            virtual_left = user32.GetSystemMetrics(76)  # SM_XVIRTUALSCREEN
-            virtual_top = user32.GetSystemMetrics(77)  # SM_YVIRTUALSCREEN
-            virtual_width = user32.GetSystemMetrics(78)  # SM_CXVIRTUALSCREEN
-            virtual_height = user32.GetSystemMetrics(79)  # SM_CYVIRTUALSCREEN
+            gdi32 = ctypes.windll.gdi32
 
-            if virtual_width <= 0 or virtual_height <= 0:
-                virtual_width = user32.GetSystemMetrics(0)
-                virtual_height = user32.GetSystemMetrics(1)
-                virtual_left = 0
-                virtual_top = 0
+            # 1. Attach to interactive desktop station to ensure background threads can read screen
+            hdesk = None
+            try:
+                hdesk = user32.OpenInputDesktop(0, False, 0x01FF)
+                if hdesk:
+                    user32.SetThreadDesktop(hdesk)
+            except Exception:
+                pass
 
-            screensize = (virtual_width, virtual_height)
-            screen_offset = (virtual_left, virtual_top)
+            # 2. Set Per-Monitor DPI awareness
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            except Exception:
+                try:
+                    user32.SetProcessDPIAware()
+                except Exception:
+                    pass
 
-            # 创建设备上下文
-            hdc = user32.GetDC(None)
-            hcdc = ctypes.windll.gdi32.CreateCompatibleDC(hdc)
-            hbmp = ctypes.windll.gdi32.CreateCompatibleBitmap(
-                hdc, screensize[0], screensize[1]
-            )
-            ctypes.windll.gdi32.SelectObject(hcdc, hbmp)
+            width = user32.GetSystemMetrics(0)
+            height = user32.GetSystemMetrics(1)
+            if width <= 0 or height <= 0:
+                width, height = 1920, 1080
 
-            # 复制虚拟屏幕到位图（包括所有显示器）
-            ctypes.windll.gdi32.BitBlt(
-                hcdc,
-                0,
-                0,
-                screensize[0],
-                screensize[1],
-                hdc,
-                screen_offset[0],
-                screen_offset[1],
-                0x00CC0020,
-            )
+            hwnd = user32.GetDesktopWindow()
+            hdc = user32.GetWindowDC(hwnd)
+            if not hdc:
+                hdc = user32.GetDC(0)
 
-            # 获取位图数据
+            hcdc = gdi32.CreateCompatibleDC(hdc)
+            hbmp = gdi32.CreateCompatibleBitmap(hdc, width, height)
+            gdi32.SelectObject(hcdc, hbmp)
+
+            # BitBlt with SRCCOPY | CAPTUREBLT (0x40CC0020)
+            gdi32.BitBlt(hcdc, 0, 0, width, height, hdc, 0, 0, 0x40CC0020)
+
             bmpinfo = _BITMAPINFO()
             bmpinfo.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
-            bmpinfo.bmiHeader.biWidth = screensize[0]
-            bmpinfo.bmiHeader.biHeight = -screensize[1]  # 负值表示从上到下
+            bmpinfo.bmiHeader.biWidth = width
+            bmpinfo.bmiHeader.biHeight = -height  # top-down
             bmpinfo.bmiHeader.biPlanes = 1
             bmpinfo.bmiHeader.biBitCount = 32
             bmpinfo.bmiHeader.biCompression = 0
 
-            # 分配缓冲区
-            buffer_size = screensize[0] * screensize[1] * 4
+            buffer_size = width * height * 4
             buffer = ctypes.create_string_buffer(buffer_size)
+            gdi32.GetDIBits(hcdc, hbmp, 0, height, buffer, ctypes.byref(bmpinfo), 0)
 
-            # 获取像素数据
-            ctypes.windll.gdi32.GetDIBits(
-                hcdc, hbmp, 0, screensize[1], buffer, ctypes.byref(bmpinfo), 0
-            )
+            # Cleanup GDI handles
+            gdi32.DeleteObject(hbmp)
+            gdi32.DeleteDC(hcdc)
+            user32.ReleaseDC(hwnd, hdc)
+            if hdesk:
+                user32.CloseDesktop(hdesk)
 
-            # 清理资源
-            ctypes.windll.gdi32.DeleteObject(hbmp)
-            ctypes.windll.gdi32.DeleteDC(hcdc)
-            user32.ReleaseDC(None, hdc)
-
-            # 转换为PIL Image
-            image = Image.frombuffer("RGBA", screensize, buffer, "raw", "BGRA", 0, 1)
+            # Convert to PIL Image & JPEG bytes
+            image = Image.frombuffer("RGBA", (width, height), buffer, "raw", "BGRA", 0, 1)
             image = image.convert("RGB")
 
-            # 转换为JPEG字节数据
             byte_io = io.BytesIO()
             image.save(byte_io, format="JPEG", quality=85)
-
+            logger.info("Windows screenshot successfully captured (%dx%d, %d bytes)", width, height, len(byte_io.getvalue()))
             return byte_io.getvalue()
 
         except Exception as e:

@@ -268,20 +268,26 @@ class AutonomousTaskRunner:
         return f"Completed research on '{prompt}'. Findings: {context_data or 'Task processed successfully.'}"
 
     def _extract_contact_name(self, text: str) -> str | None:
-        """Extract recipient name from natural language prompt."""
+        """Extract recipient name from natural language prompt, returning 'me' for self or None if unspecified."""
+        p_lower = text.lower()
+        if "to me" in p_lower or "to myself" in p_lower or "send me" in p_lower:
+            return "me"
+
         patterns = [
-            r"\bto\s+([A-Za-z0-9_]+)",
-            r"\bmessage\s+([A-Za-z0-9_]+)",
-            r"\bcontact\s+([A-Za-z0-9_]+)",
-            r"\btell\s+([A-Za-z0-9_]+)",
-            r"\btext\s+([A-Za-z0-9_]+)",
+            r"\bto\s+([A-Za-z0-9_+]+)",
+            r"\bmessage\s+([A-Za-z0-9_+]+)",
+            r"\bcontact\s+([A-Za-z0-9_+]+)",
+            r"\btell\s+([A-Za-z0-9_+]+)",
+            r"\btext\s+([A-Za-z0-9_+]+)",
         ]
         for pat in patterns:
             match = re.search(pat, text, re.IGNORECASE)
             if match:
                 candidate = match.group(1).strip()
+                if candidate.lower() in ("me", "myself"):
+                    return "me"
                 if candidate.lower() not in (
-                    "a", "the", "this", "that", "whatsapp", "him", "her", "them", "me", "someone", "anyone", "saying"
+                    "a", "the", "this", "that", "whatsapp", "him", "her", "them", "someone", "anyone", "saying"
                 ):
                     return candidate
         return None

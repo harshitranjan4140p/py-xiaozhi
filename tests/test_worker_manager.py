@@ -63,7 +63,7 @@ async def test_worker_fastmcp_run_task_payload():
 
     with patch("src.mcp.autonomous_task_runner.AutonomousTaskRunner.execute_task", new_callable=AsyncMock):
         tool = fast_mcp.tools["self.worker.run_task"]
-        res_raw = await tool.call({"task_description": "Send screenshot to Sid on WhatsApp", "task_type": "whatsapp"})
+        res_raw = await tool.call({"task_description": "Send screenshot to me on WhatsApp", "task_type": "whatsapp"})
         rpc_obj = json.loads(res_raw)
         inner_json = json.loads(rpc_obj["content"][0]["text"])
 
