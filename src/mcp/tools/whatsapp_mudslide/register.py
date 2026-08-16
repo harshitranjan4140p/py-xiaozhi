@@ -42,6 +42,17 @@ def register_whatsapp_mudslide_tools(
             svc.send_file_payload,
         ),
         McpTool(
+            "self.whatsapp.send_voice_note",
+            "Synthesize a spoken voice note in Ren's voice and send it as a native audio message to a recipient, phone number, or 'me'.",
+            PropertyList(
+                [
+                    Property("recipient", PropertyType.STRING),
+                    Property("text", PropertyType.STRING),
+                ]
+            ),
+            svc.send_voice_note_payload,
+        ),
+        McpTool(
             "self.whatsapp.status",
             "Check if WhatsApp is linked and logged in via Mudslide.",
             PropertyList([]),
@@ -57,4 +68,4 @@ def register_whatsapp_mudslide_tools(
 
     for tool in tools:
         add_tool(tool)
-    logger.info("Registered 4 Headless WhatsApp Mudslide MCP tools")
+    logger.info("Registered 5 Headless WhatsApp Mudslide MCP tools")

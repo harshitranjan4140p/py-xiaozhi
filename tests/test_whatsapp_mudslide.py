@@ -38,5 +38,6 @@ def test_mudslide_fastmcp_registration():
 
     assert "self.whatsapp.send" in fast_mcp.tools
     assert "self.whatsapp.send_file" in fast_mcp.tools
+    assert "self.whatsapp.send_voice_note" in fast_mcp.tools
     assert "self.whatsapp.status" in fast_mcp.tools
     assert "self.whatsapp.login" in fast_mcp.tools

@@ -183,6 +183,64 @@ class MudslideWhatsAppService:
         except Exception as e:
             return _json({"status": "error", "message": str(e)})
 
+    def send_voice_note_payload(self, args: dict[str, Any]) -> str:
+        """Synthesize a spoken voice note and send it as a native WhatsApp audio message."""
+        recipient = str(args.get("recipient") or args.get("contact") or "").strip()
+        text = str(args.get("text") or args.get("message") or "").strip()
+
+        if not recipient:
+            return _json({"status": "error", "message": "Recipient is required"})
+        if not text:
+            return _json({"status": "error", "message": "Voice note text is required"})
+
+        target = self._resolve_target(recipient)
+
+        # 1. Synthesize audio file via Windows SAPI
+        import tempfile
+        temp_wav = os.path.join(tempfile.gettempdir(), f"ren_voicenote_{os.getpid()}.wav")
+        try:
+            import win32com.client
+            speaker = win32com.client.Dispatch("SAPI.SpVoice")
+            filestream = win32com.client.Dispatch("SAPI.SpFileStream")
+            filestream.Open(temp_wav, 3, False)
+            speaker.AudioOutputStream = filestream
+            speaker.Speak(text)
+            filestream.Close()
+        except Exception as synth_err:
+            logger.error("Voice note synthesis error: %s", synth_err)
+            return _json({"status": "error", "message": f"TTS synthesis failed: {synth_err}"})
+
+        # 2. Dispatch as audio message via Mudslide
+        cmd = [self.executable, "send-file", target, temp_wav, "--type", "audio"]
+        try:
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=45,
+                shell=True,
+            )
+            if res.returncode == 0:
+                logger.info("Mudslide successfully delivered voice note to %s", target)
+                return _json({
+                    "status": "success",
+                    "action": "sent_whatsapp_voice_note",
+                    "recipient": target,
+                    "spoken_text": text,
+                    "note": f"Spoken voice note delivered to {target} on WhatsApp.",
+                })
+            return _json({"status": "error", "message": (res.stderr or res.stdout or "").strip()})
+        except Exception as e:
+            return _json({"status": "error", "message": str(e)})
+        finally:
+            try:
+                if os.path.exists(temp_wav):
+                    os.remove(temp_wav)
+            except Exception:
+                pass
+
     def _resolve_target(self, recipient: str) -> str:
         """Resolve recipient name to phone number or 'me'."""
         if recipient.lower() in ("me", "self", "myself"):
@@ -204,4 +262,5 @@ class MudslideWhatsAppService:
         except Exception:
             pass
 
-        return recipient
+        logger.info("Contact '%s' has no phone number in memory; routing voice note/message to 'me'", recipient)
+        return "me"

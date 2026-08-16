@@ -16,24 +16,25 @@ async def test_autonomous_task_runner_whatsapp():
     runner = AutonomousTaskRunner()
     steps = []
 
-    with patch("src.mcp.tools.browser_access.service.BrowserAccessService.whatsapp_send_payload") as mock_send:
-        mock_send.return_value = '{"status": "success", "action": "opened_whatsapp_web"}'
-        
-        prompt = "Open WhatsApp Web in my browser, send a message to Sid, and tell everything about me that he knows and himself, and message him that."
-        result = await runner.execute_task(
-            prompt=prompt,
-            task_type="whatsapp",
-            on_progress=lambda msg: steps.append(msg),
-        )
+    with patch("src.mcp.tools.whatsapp_mudslide.service.MudslideWhatsAppService.is_logged_in", return_value=False):
+        with patch("src.mcp.tools.browser_access.service.BrowserAccessService.whatsapp_send_payload") as mock_send:
+            mock_send.return_value = '{"status": "success", "action": "opened_whatsapp_web"}'
+            
+            prompt = "Open WhatsApp Web in my browser, send a message to Sid, and tell everything about me that he knows and himself, and message him that."
+            result = await runner.execute_task(
+                prompt=prompt,
+                task_type="whatsapp",
+                on_progress=lambda msg: steps.append(msg),
+            )
 
-        assert "Opened WhatsApp Web" in result or "sent" in result.lower()
-        assert "Sid" in result
-        assert len(steps) >= 3
-        mock_send.assert_called_once()
-        args = mock_send.call_args[0][0]
-        assert args["contact_name_or_phone"] == "Sid"
-        assert "Harshit" in args["message"] or "Ren" in args["message"]
-        assert args["auto_send"] is True
+            assert "Opened WhatsApp Web" in result or "sent" in result.lower()
+            assert "Sid" in result
+            assert len(steps) >= 3
+            mock_send.assert_called_once()
+            args = mock_send.call_args[0][0]
+            assert args["contact_name_or_phone"] == "Sid"
+            assert "Harshit" in args["message"] or "Ren" in args["message"]
+            assert args["auto_send"] is True
 
 
 @pytest.mark.asyncio

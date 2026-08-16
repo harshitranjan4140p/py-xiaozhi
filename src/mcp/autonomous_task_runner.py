@@ -65,8 +65,15 @@ class AutonomousTaskRunner:
                     ):
                         profile_facts.append(content)
 
-            # Synthesize message body
-            if "about me" in p_lower or "intro" in p_lower:
+            # Check if user asked to include repo / architecture details
+            if "repo" in p_lower or "github" in p_lower or "test message" in p_lower:
+                msg_body = (
+                    f"Hey {contact_name}! This is a test voice note from Ren AI. "
+                    "I am Harshit's autonomous AI companion and desktop conductor. "
+                    "My core architecture is built upon the open-source py-xiaozhi repository on GitHub, "
+                    "extended with FastMCP local tooling, persistent Mem0 memory, and multi-device capabilities."
+                )
+            elif "about me" in p_lower or "intro" in p_lower:
                 facts_str = "; ".join(profile_facts[:3]) if profile_facts else "working on advanced AI, software engineering, and financial independence"
                 msg_body = (
                     f"Hey {contact_name}! Ren here. Harshit asked me to reach out and introduce myself. "
@@ -81,16 +88,25 @@ class AutonomousTaskRunner:
 
             _step(f"Composed message: '{msg_body[:60]}...'")
 
+            is_voice_note = ("voice" in p_lower or "audio" in p_lower or "note" in p_lower)
+
             # Try Headless Mudslide first (100% reliable, zero-GUI)
             try:
                 from src.mcp.tools.whatsapp_mudslide.service import MudslideWhatsAppService
                 mudslide_svc = MudslideWhatsAppService()
                 if mudslide_svc.is_logged_in():
-                    _step(f"Dispatching silently via Headless WhatsApp to {contact_name}...")
-                    m_res = json.loads(mudslide_svc.send_message_payload({"recipient": contact_name, "message": msg_body}))
-                    if m_res.get("status") == "success":
-                        _step("Message delivered instantly via headless WhatsApp companion protocol!")
-                        return f"Successfully sent WhatsApp message to {contact_name}: '{msg_body}'"
+                    if is_voice_note:
+                        _step(f"Synthesizing and dispatching spoken voice note to {contact_name}...")
+                        m_res = json.loads(mudslide_svc.send_voice_note_payload({"recipient": contact_name, "text": msg_body}))
+                        if m_res.get("status") == "success":
+                            _step("Voice note delivered instantly via WhatsApp audio protocol!")
+                            return f"Successfully sent WhatsApp voice note to {contact_name}: '{msg_body}'"
+                    else:
+                        _step(f"Dispatching silently via Headless WhatsApp to {contact_name}...")
+                        m_res = json.loads(mudslide_svc.send_message_payload({"recipient": contact_name, "message": msg_body}))
+                        if m_res.get("status") == "success":
+                            _step("Message delivered instantly via headless WhatsApp companion protocol!")
+                            return f"Successfully sent WhatsApp message to {contact_name}: '{msg_body}'"
             except Exception as m_err:
                 logger.debug("Mudslide dispatch notice: %s", m_err)
 
