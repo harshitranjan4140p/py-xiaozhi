@@ -1,4 +1,4 @@
-"""Unit tests for Headless Mudslide WhatsApp Service, ContactMatcher, and Tools."""
+"""Unit tests for Headless Mudslide WhatsApp Service, Neural Voice Note, Screenshot, and ContactMatcher."""
 
 import json
 from unittest.mock import MagicMock, patch
@@ -56,12 +56,31 @@ def test_mudslide_send_message_mock():
 def test_mudslide_send_screenshot_mock():
     svc = MudslideWhatsAppService()
 
-    with patch("src.mcp.tools.screenshot.screenshot_camera.ScreenshotCamera.capture", return_value=b"fake_jpeg_bytes"):
+    with patch("PIL.ImageGrab.grab") as mock_grab:
+        mock_img = MagicMock()
+        mock_img.mode = "RGB"
+        mock_grab.return_value = mock_img
         with patch("subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=0, stdout="Image sent", stderr="")
             res = json.loads(svc.send_screenshot_payload({"recipient": "Sid", "caption": "Check my screen"}))
             assert res["status"] == "success"
             assert res["action"] == "sent_whatsapp_screenshot"
+
+
+def test_mudslide_send_voice_note_mock():
+    svc = MudslideWhatsAppService()
+
+    with patch("edge_tts.Communicate.save") as mock_save:
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="Audio sent", stderr="")
+            with patch("os.path.exists", return_value=True):
+                with patch("os.path.getsize", return_value=5000):
+                    res = json.loads(svc.send_voice_note_payload({
+                        "recipient": "Sid",
+                        "text": "Hey Sid, this is Ren AI speaking in neural voice!",
+                    }))
+                    assert res["status"] == "success"
+                    assert res["action"] == "sent_whatsapp_voice_note"
 
 
 def test_mudslide_send_link():
@@ -84,3 +103,4 @@ def test_mudslide_fastmcp_registration():
     assert "self.whatsapp.send_link" in fast_mcp.tools
     assert "self.whatsapp.status" in fast_mcp.tools
     assert "self.whatsapp.login" in fast_mcp.tools
+    assert "self.whatsapp.inbox_summary" in fast_mcp.tools

@@ -1,15 +1,19 @@
 """Headless WhatsApp Service powered by Mudslide CLI (Multi-Device Protocol).
 
 Provides 100% reliable, zero-GUI background WhatsApp messaging, file dispatch, and contact management
-using WhatsApp's official multi-device companion protocol.
+using WhatsApp's official multi-device companion protocol with neural voice synthesis and screenshot delivery.
 """
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
 import os
 import shutil
 import subprocess
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -51,18 +55,23 @@ class MudslideWhatsAppService:
                 return c
         return "mudslide"
 
+    def _run_mudslide(self, args: list[str], timeout: float = 40.0) -> subprocess.CompletedProcess:
+        """Run Mudslide CLI safely on Windows with UTF-8 encoding and proper error isolation."""
+        cmd = [self.executable] + args
+        return subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            shell=True,
+        )
+
     def is_logged_in(self) -> bool:
         """Check if Mudslide has an active WhatsApp session."""
         try:
-            res = subprocess.run(
-                [self.executable, "me"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=10,
-                shell=True,
-            )
+            res = self._run_mudslide(["me"], timeout=10)
             out = res.stdout or ""
             return res.returncode == 0 and ("Current user:" in out or "@s.whatsapp.net" in out or "Logged in as" in out)
         except Exception:
@@ -71,7 +80,6 @@ class MudslideWhatsAppService:
     def launch_login_prompt(self, _args: dict[str, Any] | None = None) -> str:
         """Launch an interactive terminal window with the WhatsApp QR code for 1-time pairing."""
         try:
-            # Launch in separate visible CMD window on Windows
             subprocess.Popen(["cmd.exe", "/c", "start", "cmd.exe", "/k", f'"{self.executable}" login'])
             return _json({
                 "status": "prompt_opened",
@@ -83,15 +91,7 @@ class MudslideWhatsAppService:
     def get_status_payload(self, _args: dict[str, Any] | None = None) -> str:
         """Get current WhatsApp link status."""
         try:
-            res = subprocess.run(
-                [self.executable, "me"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=10,
-                shell=True,
-            )
+            res = self._run_mudslide(["me"], timeout=10)
             if res.returncode == 0 and res.stdout:
                 return _json({
                     "status": "connected",
@@ -100,37 +100,28 @@ class MudslideWhatsAppService:
                 })
             return _json({
                 "status": "not_linked",
+                "message": "WhatsApp is not linked. Call 'self.whatsapp.login' or run linkWhatsApp.bat to scan QR code.",
                 "logged_in": False,
-                "message": "WhatsApp is not linked yet. Run 'self.whatsapp.login' or double click linkWhatsApp.bat to scan QR code.",
             })
         except Exception as e:
             return _json({"status": "error", "message": str(e), "logged_in": False})
 
     def send_message_payload(self, args: dict[str, Any]) -> str:
-        """Send a WhatsApp text message silently in the background."""
+        """Send a WhatsApp text message."""
         recipient = str(args.get("recipient") or args.get("contact") or "").strip()
-        message = str(args.get("message") or "").strip()
+        message = str(args.get("message") or args.get("text") or "").strip()
 
         if not recipient:
-            return _json({"status": "error", "message": "Recipient or contact name is required"})
+            return _json({"status": "error", "message": "Recipient name or phone number is required"})
         if not message:
-            return _json({"status": "error", "message": "Message body is required"})
+            return _json({"status": "error", "message": "Message text is required"})
 
         target_res = self.matcher.resolve_contact(recipient)
         target = target_res.get("target", "me")
         matched_name = target_res.get("name", recipient)
 
-        logger.info("Mudslide sending message to target '%s' (%s)...", target, matched_name)
         try:
-            res = subprocess.run(
-                [self.executable, "send", target, message],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=30,
-                shell=True,
-            )
+            res = self._run_mudslide(["send", target, message], timeout=30)
             if res.returncode == 0:
                 logger.info("Mudslide successfully delivered message to %s", target)
                 return _json({
@@ -154,7 +145,7 @@ class MudslideWhatsAppService:
             return _json({"status": "error", "message": str(e)})
 
     def send_screenshot_payload(self, args: dict[str, Any]) -> str:
-        """Capture the user's primary screen and send it as a WhatsApp image in the background."""
+        """Capture the user's desktop screen and send it as a WhatsApp image in the background."""
         recipient = str(args.get("recipient") or args.get("contact") or "me").strip()
         caption = str(args.get("caption") or "Here is the screenshot from my screen.").strip()
 
@@ -162,30 +153,41 @@ class MudslideWhatsAppService:
         target = target_res.get("target", "me")
         matched_name = target_res.get("name", recipient)
 
-        # 1. Capture screen using ScreenshotCamera / Win32 GDI
-        import tempfile
-        from src.mcp.tools.screenshot.screenshot_camera import ScreenshotCamera
-        temp_img = os.path.join(tempfile.gettempdir(), f"ren_screen_{os.getpid()}.jpg")
+        temp_img = os.path.join(tempfile.gettempdir(), f"ren_screen_{os.getpid()}_{int(time.time()*1000)}.jpg")
 
         try:
-            cam = ScreenshotCamera()
-            img_bytes = cam.capture()
-            if not img_bytes:
+            # 1. Capture screen using ScreenshotCamera or PIL ImageGrab fallback
+            raw_bytes: bytes | None = None
+            try:
+                from src.mcp.tools.screenshot.screenshot_camera import ScreenshotCamera
+                cam = ScreenshotCamera()
+                if cam.capture():
+                    jpeg_info = cam.get_jpeg_data()
+                    if isinstance(jpeg_info, dict) and jpeg_info.get("buf"):
+                        raw_bytes = jpeg_info["buf"]
+            except Exception as cam_err:
+                logger.debug("ScreenshotCamera fallback notice: %s", cam_err)
+
+            if not raw_bytes:
+                try:
+                    import PIL.ImageGrab
+                    screenshot = PIL.ImageGrab.grab(all_screens=True)
+                    if screenshot.mode in ("RGBA", "P"):
+                        screenshot = screenshot.convert("RGB")
+                    buf = io.BytesIO()
+                    screenshot.save(buf, format="JPEG", quality=85)
+                    raw_bytes = buf.getvalue()
+                except Exception as pil_err:
+                    logger.error("PIL ImageGrab capture failed: %s", pil_err)
+
+            if not raw_bytes:
                 return _json({"status": "error", "message": "Failed to capture desktop screenshot"})
+
             with open(temp_img, "wb") as f:
-                f.write(img_bytes)
+                f.write(raw_bytes)
 
             # 2. Dispatch via Mudslide send-image
-            cmd = [self.executable, "send-image", target, temp_img, "--caption", caption]
-            res = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=40,
-                shell=True,
-            )
+            res = self._run_mudslide(["send-image", target, temp_img, "--caption", caption], timeout=45)
             if res.returncode == 0:
                 logger.info("Mudslide successfully delivered screenshot to %s", matched_name)
                 return _json({
@@ -195,7 +197,8 @@ class MudslideWhatsAppService:
                     "target_phone": target,
                     "caption": caption,
                 })
-            return _json({"status": "error", "message": (res.stderr or res.stdout or "").strip()})
+            err_text = (res.stderr or res.stdout or "unknown error").strip()
+            return _json({"status": "error", "message": f"WhatsApp screenshot delivery failed: {err_text}"})
         except Exception as e:
             return _json({"status": "error", "message": str(e)})
         finally:
@@ -204,6 +207,83 @@ class MudslideWhatsAppService:
                     os.remove(temp_img)
             except Exception:
                 pass
+
+    def send_voice_note_payload(self, args: dict[str, Any]) -> str:
+        """Synthesize a high-quality spoken voice note in Ren's neural voice and send it as native WhatsApp audio."""
+        recipient = str(args.get("recipient") or args.get("contact") or "").strip()
+        text = str(args.get("text") or args.get("message") or "").strip()
+        voice = str(args.get("voice") or "en-US-AnaNeural").strip()
+
+        if not recipient:
+            return _json({"status": "error", "message": "Recipient is required"})
+        if not text:
+            return _json({"status": "error", "message": "Voice note text is required"})
+
+        target_res = self.matcher.resolve_contact(recipient)
+        target = target_res.get("target", "me")
+        matched_name = target_res.get("name", recipient)
+
+        temp_mp3 = os.path.join(tempfile.gettempdir(), f"ren_voicenote_{os.getpid()}_{int(time.time()*1000)}.mp3")
+        temp_wav = os.path.join(tempfile.gettempdir(), f"ren_voicenote_{os.getpid()}_{int(time.time()*1000)}.wav")
+        audio_path = temp_mp3
+
+        try:
+            # 1. Synthesize neural audio in Ren's voice using edge-tts
+            synthesized = False
+            try:
+                import edge_tts
+                async def _synth():
+                    comm = edge_tts.Communicate(text, voice)
+                    await comm.save(temp_mp3)
+                asyncio.run(_synth())
+                if os.path.exists(temp_mp3) and os.path.getsize(temp_mp3) > 100:
+                    synthesized = True
+                    audio_path = temp_mp3
+                    logger.info("Synthesized high-quality neural voice note in Ren's voice (%s)", voice)
+            except Exception as edge_err:
+                logger.warning("edge-tts synthesis notice: %s, falling back to SAPI", edge_err)
+
+            # Fallback to SAPI if edge-tts failed
+            if not synthesized:
+                try:
+                    import win32com.client
+                    speaker = win32com.client.Dispatch("SAPI.SpVoice")
+                    filestream = win32com.client.Dispatch("SAPI.SpFileStream")
+                    filestream.Open(temp_wav, 3, False)
+                    speaker.AudioOutputStream = filestream
+                    speaker.Speak(text)
+                    filestream.Close()
+                    audio_path = temp_wav
+                except Exception as sapi_err:
+                    logger.error("SAPI voice synthesis failed: %s", sapi_err)
+
+            if not os.path.exists(audio_path):
+                return _json({"status": "error", "message": "Failed to synthesize spoken voice note audio"})
+
+            # 2. Dispatch as native audio message via Mudslide
+            res = self._run_mudslide(["send-file", target, audio_path, "--type", "audio"], timeout=45)
+            if res.returncode == 0:
+                logger.info("Mudslide successfully delivered neural voice note to %s", matched_name)
+                return _json({
+                    "status": "success",
+                    "action": "sent_whatsapp_voice_note",
+                    "recipient": matched_name,
+                    "target_phone": target,
+                    "spoken_text": text,
+                    "voice": voice,
+                    "note": f"Spoken voice note in Ren's voice delivered to {matched_name} on WhatsApp.",
+                })
+            err_text = (res.stderr or res.stdout or "unknown error").strip()
+            return _json({"status": "error", "message": f"Voice note delivery failed: {err_text}"})
+        except Exception as e:
+            return _json({"status": "error", "message": str(e)})
+        finally:
+            for p in (temp_mp3, temp_wav):
+                try:
+                    if os.path.exists(p):
+                        os.remove(p)
+                except Exception:
+                    pass
 
     def send_link_payload(self, args: dict[str, Any]) -> str:
         """Send a formatted link / URL with preview text to a WhatsApp contact."""
@@ -231,20 +311,12 @@ class MudslideWhatsAppService:
         if not path_obj.exists():
             return _json({"status": "error", "message": f"File not found: {file_path}"})
 
-        cmd = [self.executable, "send-file", target, str(path_obj)]
+        cmd_args = ["send-file", target, str(path_obj)]
         if caption:
-            cmd.extend(["--caption", caption])
+            cmd_args.extend(["--caption", caption])
 
         try:
-            res = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=40,
-                shell=True,
-            )
+            res = self._run_mudslide(cmd_args, timeout=45)
             if res.returncode == 0:
                 return _json({
                     "status": "success",
@@ -255,76 +327,3 @@ class MudslideWhatsAppService:
             return _json({"status": "error", "message": (res.stderr or res.stdout or "").strip()})
         except Exception as e:
             return _json({"status": "error", "message": str(e)})
-
-    def send_voice_note_payload(self, args: dict[str, Any]) -> str:
-        """Synthesize a spoken voice note and send it as a native WhatsApp audio message."""
-        recipient = str(args.get("recipient") or args.get("contact") or "").strip()
-        text = str(args.get("text") or args.get("message") or "").strip()
-
-        if not recipient:
-            return _json({"status": "error", "message": "Recipient is required"})
-        if not text:
-            return _json({"status": "error", "message": "Voice note text is required"})
-
-        target_res = self.matcher.resolve_contact(recipient)
-        target = target_res.get("target", "me")
-        matched_name = target_res.get("name", recipient)
-
-        # 1. Synthesize audio file via Windows SAPI and convert to MP3
-        import tempfile
-        temp_wav = os.path.join(tempfile.gettempdir(), f"ren_voicenote_{os.getpid()}.wav")
-        temp_mp3 = os.path.join(tempfile.gettempdir(), f"ren_voicenote_{os.getpid()}.mp3")
-        audio_path = temp_wav
-        try:
-            import win32com.client
-            speaker = win32com.client.Dispatch("SAPI.SpVoice")
-            filestream = win32com.client.Dispatch("SAPI.SpFileStream")
-            filestream.Open(temp_wav, 3, False)
-            speaker.AudioOutputStream = filestream
-            speaker.Speak(text)
-            filestream.Close()
-
-            # Convert to standard MP3 for native WhatsApp audio player compatibility
-            subprocess.run(
-                ["ffmpeg", "-y", "-i", temp_wav, "-codec:a", "libmp3lame", "-qscale:a", "2", temp_mp3],
-                capture_output=True,
-                check=True,
-            )
-            if os.path.exists(temp_mp3):
-                audio_path = temp_mp3
-        except Exception as synth_err:
-            logger.warning("Voice note MP3 synthesis fallback: %s", synth_err)
-            audio_path = temp_wav
-
-        # 2. Dispatch as audio message via Mudslide
-        cmd = [self.executable, "send-file", target, audio_path, "--type", "audio"]
-        try:
-            res = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=45,
-                shell=True,
-            )
-            if res.returncode == 0:
-                logger.info("Mudslide successfully delivered voice note to %s", matched_name)
-                return _json({
-                    "status": "success",
-                    "action": "sent_whatsapp_voice_note",
-                    "recipient": matched_name,
-                    "target_phone": target,
-                    "spoken_text": text,
-                    "note": f"Spoken voice note delivered to {matched_name} on WhatsApp.",
-                })
-            return _json({"status": "error", "message": (res.stderr or res.stdout or "").strip()})
-        except Exception as e:
-            return _json({"status": "error", "message": str(e)})
-        finally:
-            for p in (temp_wav, temp_mp3):
-                try:
-                    if os.path.exists(p):
-                        os.remove(p)
-                except Exception:
-                    pass
