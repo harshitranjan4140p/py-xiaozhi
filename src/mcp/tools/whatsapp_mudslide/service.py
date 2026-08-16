@@ -54,10 +54,13 @@ class MudslideWhatsAppService:
                 [self.executable, "me"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=10,
                 shell=True,
             )
-            return res.returncode == 0 and "Logged in as" in res.stdout
+            out = res.stdout or ""
+            return res.returncode == 0 and ("Current user:" in out or "@s.whatsapp.net" in out or "Logged in as" in out)
         except Exception:
             return False
 
@@ -80,10 +83,12 @@ class MudslideWhatsAppService:
                 [self.executable, "me"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=10,
                 shell=True,
             )
-            if res.returncode == 0:
+            if res.returncode == 0 and res.stdout:
                 return _json({
                     "status": "connected",
                     "details": res.stdout.strip(),
@@ -116,6 +121,8 @@ class MudslideWhatsAppService:
                 [self.executable, "send", target, message],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=30,
                 shell=True,
             )
@@ -126,10 +133,10 @@ class MudslideWhatsAppService:
                     "action": "sent_whatsapp_message",
                     "recipient": target,
                     "message": message,
-                    "output": res.stdout.strip(),
+                    "output": (res.stdout or "").strip(),
                 })
             else:
-                err_text = res.stderr or res.stdout
+                err_text = res.stderr or res.stdout or "unknown error"
                 logger.warning("Mudslide delivery failed: %s", err_text)
                 return _json({
                     "status": "error",
@@ -156,7 +163,15 @@ class MudslideWhatsAppService:
             cmd.extend(["--caption", caption])
 
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=40, shell=True)
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=40,
+                shell=True,
+            )
             if res.returncode == 0:
                 return _json({
                     "status": "success",
@@ -164,7 +179,7 @@ class MudslideWhatsAppService:
                     "recipient": target,
                     "file": str(path_obj),
                 })
-            return _json({"status": "error", "message": res.stderr.strip() or res.stdout.strip()})
+            return _json({"status": "error", "message": (res.stderr or res.stdout or "").strip()})
         except Exception as e:
             return _json({"status": "error", "message": str(e)})
 

@@ -7,6 +7,7 @@ contact resolution, Mem0 personalization, and proactive voice re-entry cues.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import urllib.parse
 from typing import Any, Callable
