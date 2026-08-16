@@ -159,6 +159,7 @@ class McpServer:
         self.tools.clear()
 
         from src.mcp.tools.app import register_app_tools
+        from src.mcp.tools.background_worker import register_background_worker_tools
         from src.mcp.tools.browser_access import register_browser_tools
         from src.mcp.tools.browser_use import register_browser_use_tools
         from src.mcp.tools.calendar import register_calendar_tools
@@ -188,6 +189,7 @@ class McpServer:
 
         register_capability_tools(self.add_tool)
         register_context_tools(self.add_tool)
+        register_background_worker_tools(self.add_tool)
         register_time_tools(self.add_tool, self._timer_service)
         register_scheduler_tools(self.add_tool)
         register_memory_tools(self.add_tool)

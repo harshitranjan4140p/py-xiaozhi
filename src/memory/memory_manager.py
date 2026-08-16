@@ -140,6 +140,17 @@ class MemoryManager:
             key=key,
         )
 
+    def save(
+        self,
+        content: str,
+        category: str = "general",
+        tags: list[str] | None = None,
+        key: str | None = None,
+        user_id: str = "default_user",
+    ) -> dict[str, Any]:
+        """Alias for remember."""
+        return self.remember(content=content, category=category, tags=tags, key=key, user_id=user_id)
+
     def recall(
         self,
         query: str = "",
