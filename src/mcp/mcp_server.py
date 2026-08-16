@@ -154,7 +154,6 @@ class McpServer:
         original_tools = self.tools.copy()
         self.tools.clear()
 
-        from src.mcp.tools.agent_routing import register_agent_routing_tools
         from src.mcp.tools.capabilities import register_capability_tools
         from src.mcp.tools.context import register_context_tools
         from src.mcp.tools.mem0_memory import register_mem0_tools
@@ -162,7 +161,6 @@ class McpServer:
         from src.mcp.tools.time_tools import register_time_tools
         from src.mcp.tools.whatsapp_mudslide import register_whatsapp_mudslide_tools
 
-        register_agent_routing_tools(self.add_tool)
         register_context_tools(self.add_tool)
         register_capability_tools(self.add_tool)
         register_mem0_tools(self.add_tool)
@@ -176,7 +174,6 @@ class McpServer:
         original_tools = self.tools.copy()
         self.tools.clear()
 
-        from src.mcp.tools.agent_routing import register_agent_routing_tools
         from src.mcp.tools.app import register_app_tools
         from src.mcp.tools.browser_access import register_browser_tools
         from src.mcp.tools.browser_use import register_browser_use_tools
@@ -208,7 +205,6 @@ class McpServer:
         register_context_tools(self.add_tool)
         register_time_tools(self.add_tool, self._timer_service)
         register_scheduler_tools(self.add_tool)
-        register_agent_routing_tools(self.add_tool)
         register_memory_tools(self.add_tool)
         register_mem0_tools(self.add_tool)
         register_web_tools(self.add_tool)

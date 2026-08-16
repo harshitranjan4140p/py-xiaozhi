@@ -298,10 +298,30 @@ class GmailService:
             if since_days:
                 raw_parts.append(f"newer_than:{since_days}d")
             raw_query = " ".join(raw_parts).replace('"', " ").replace("\r", " ").replace("\n", " ")[:500]
-            status, data = client.uid("search", None, "X-GM-RAW", f'"{raw_query}"')
-            if status != "OK":
-                raise RuntimeError("Gmail search failed")
-            uids = (data[0] or b"").split()
+            
+            uids = []
+            try:
+                status, data = client.uid("search", None, "X-GM-RAW", f'"{raw_query}"')
+                if status == "OK":
+                    uids = (data[0] or b"").split()
+            except Exception:
+                uids = []
+
+            # Robust fallback to standard IMAP criteria if X-GM-RAW yielded 0 results
+            if not uids:
+                try:
+                    if unread_only:
+                        status, data = client.uid("search", None, "(UNSEEN)")
+                    elif query:
+                        clean_q = re.sub(r"[^\w\s@.-]", "", query).strip()
+                        status, data = client.uid("search", None, f'(OR (SUBJECT "{clean_q}") (FROM "{clean_q}"))')
+                    else:
+                        status, data = client.uid("search", None, "ALL")
+                    if status == "OK":
+                        uids = (data[0] or b"").split()
+                except Exception:
+                    pass
+
             rows = []
             for uid_bytes in reversed(uids[-limit:]):
                 uid = uid_bytes.decode("ascii", errors="ignore")

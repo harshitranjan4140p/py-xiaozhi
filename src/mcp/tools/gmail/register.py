@@ -69,7 +69,42 @@ def register_gmail_tools(
             read_message,
             sensitive_result=True,
         ),
+        # Alias with self. prefix for consistent voice conductor resolution
+        McpTool(
+            "self.gmail.accounts",
+            "Report whether the user's main and school Gmail accounts are securely connected. Never reveal stored credentials.",
+            PropertyList(),
+            gmail.accounts_payload,
+            sensitive_result=True,
+        ),
+        McpTool(
+            "self.gmail.search",
+            "Search the user's Gmail inboxes over read-only IMAP TLS. Use Gmail-style search words such as sender names, subjects, 'is:unread', or 'has:attachment'. Never send, delete, archive, or mark mail as read.",
+            PropertyList(
+                [
+                    Property("query", PropertyType.STRING, default_value=""),
+                    Property("account", PropertyType.STRING, default_value="all"),
+                    Property("unread_only", PropertyType.BOOLEAN, default_value=False),
+                    Property("since_days", PropertyType.INTEGER, default_value=0, min_value=0, max_value=365),
+                    Property("limit", PropertyType.INTEGER, default_value=5, min_value=1, max_value=10),
+                ]
+            ),
+            search,
+            sensitive_result=True,
+        ),
+        McpTool(
+            "self.gmail.read_message",
+            "Read one Gmail message returned by gmail.search using its account alias and UID. Attachments are listed but never downloaded or opened. Access is read-only.",
+            PropertyList(
+                [
+                    Property("account", PropertyType.STRING),
+                    Property("uid", PropertyType.STRING),
+                ]
+            ),
+            read_message,
+            sensitive_result=True,
+        ),
     ]
     for tool in tools:
         add_tool(tool)
-    logger.info("Registered %d secure read-only Gmail tools", len(tools))
+    logger.info("Registered %d secure read-only Gmail tools (including aliases)", len(tools))
