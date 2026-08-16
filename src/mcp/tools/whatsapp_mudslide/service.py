@@ -16,6 +16,7 @@ from typing import Any
 from src.logging import get_logger
 from src.memory.memory_manager import MemoryManager
 from .contact_matcher import ContactMatcher
+from .inbound_service import WhatsAppInboundService
 
 logger = get_logger()
 
@@ -31,6 +32,7 @@ class MudslideWhatsAppService:
         self.executable = self._find_mudslide_path()
         self.mem_manager = MemoryManager.get_instance()
         self.matcher = ContactMatcher()
+        self.inbound = WhatsAppInboundService()
 
     @staticmethod
     def _find_mudslide_path() -> str:

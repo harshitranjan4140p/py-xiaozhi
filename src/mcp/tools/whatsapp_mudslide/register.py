@@ -87,8 +87,19 @@ def register_whatsapp_mudslide_tools(
             PropertyList([]),
             svc.launch_login_prompt,
         ),
+        McpTool(
+            "self.whatsapp.inbox_summary",
+            "Read recent incoming WhatsApp messages from contacts or summarize what someone messaged you.",
+            PropertyList(
+                [
+                    Property("contact", PropertyType.STRING, default_value=""),
+                    Property("limit", PropertyType.INTEGER, default_value=5, min_value=1, max_value=20),
+                ]
+            ),
+            lambda args: svc.inbound.inbox_summary_payload(args),
+        ),
     ]
 
     for tool in tools:
         add_tool(tool)
-    logger.info("Registered 7 Headless WhatsApp Mudslide MCP tools")
+    logger.info("Registered %d Headless WhatsApp Mudslide MCP tools", len(tools))

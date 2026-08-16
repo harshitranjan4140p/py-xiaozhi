@@ -18,13 +18,14 @@ from src.core.event_bus import EventBus, Events
 from src.core.scheduler import Scheduler
 from src.logging import get_logger
 from src.mcp.tools.gmail import GmailService
+from src.mcp.tools.whatsapp_mudslide.inbound_service import WhatsAppInboundService
 from src.memory.memory_manager import MemoryManager
 
 logger = get_logger()
 
 
 class HeartbeatService:
-    """Continuous background ticker for time awareness, scheduler, autonomous Gmail triage, and worker monitoring."""
+    """Continuous background ticker for time awareness, scheduler, autonomous Gmail & WhatsApp triage, and worker monitoring."""
 
     def __init__(
         self,
@@ -39,6 +40,7 @@ class HeartbeatService:
         self.scheduler = Scheduler.get_instance()
         self.mem_manager = MemoryManager.get_instance()
         self.gmail = GmailService()
+        self.whatsapp_inbound = WhatsAppInboundService(event_bus=self.event_bus)
         self.prioritizer = MailPrioritizer()
         self.event_extractor = MailEventExtractor()
         self._running = False
@@ -115,11 +117,17 @@ class HeartbeatService:
             except Exception as mem_err:
                 logger.debug("Failed logging reminder to memory: %s", mem_err)
 
-        # 2. Autonomous Background Gmail Triage & Auto-Scheduling
+        # 2. Autonomous Background Gmail & WhatsApp Triage
         mail_triage_count = 0
         if (now - self._last_mail_check_at) >= self.mail_check_interval:
             self._last_mail_check_at = now
             mail_triage_count = await self._triage_gmail(now)
+
+        wa_triage_count = 0
+        try:
+            wa_triage_count = await self.whatsapp_inbound.triage_new_messages(now)
+        except Exception as wa_err:
+            logger.debug("WhatsApp triage error notice: %s", wa_err)
 
         # 3. Check Active Background Tasks
         active_tasks_count = 0
@@ -141,6 +149,7 @@ class HeartbeatService:
             "pending_reminders_count": active_reminders,
             "triggered_reminders_count": len(triggered_reminders),
             "mail_triage_count": mail_triage_count,
+            "whatsapp_triage_count": wa_triage_count,
         }
 
         if self.event_bus:
