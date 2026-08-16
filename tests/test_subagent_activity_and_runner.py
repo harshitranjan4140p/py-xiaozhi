@@ -20,7 +20,7 @@ async def test_autonomous_task_runner_whatsapp():
         with patch("src.mcp.tools.browser_access.service.BrowserAccessService.whatsapp_send_payload") as mock_send:
             mock_send.return_value = '{"status": "success", "action": "opened_whatsapp_web"}'
             
-            prompt = "Open WhatsApp Web in my browser, send a message to Sid, and tell everything about me that he knows and himself, and message him that."
+            prompt = "Open WhatsApp Web in my browser, send a message to TestUserMock, and tell everything about me that he knows and himself, and message him that."
             result = await runner.execute_task(
                 prompt=prompt,
                 task_type="whatsapp",
@@ -28,11 +28,11 @@ async def test_autonomous_task_runner_whatsapp():
             )
 
             assert "Opened WhatsApp Web" in result or "sent" in result.lower()
-            assert "Sid" in result
+            assert "TestUserMock" in result
             assert len(steps) >= 3
             mock_send.assert_called_once()
             args = mock_send.call_args[0][0]
-            assert args["contact_name_or_phone"] == "Sid"
+            assert args["contact_name_or_phone"] == "TestUserMock"
             assert "Harshit" in args["message"] or "Ren" in args["message"]
             assert args["auto_send"] is True
 
@@ -55,18 +55,19 @@ async def test_deep_agent_worker_live_activity():
 
     bus.on(Events.SUBAGENT_ACTIVITY, _on_activity)
 
-    with patch("src.mcp.tools.browser_access.service.BrowserAccessService.whatsapp_send_payload") as mock_send:
-        mock_send.return_value = '{"status": "success"}'
-        
-        record = worker.submit_task(
-            prompt="Send a message to Sid saying hello",
-            task_type="whatsapp",
-        )
-        
-        # Wait for async task execution
-        await asyncio.sleep(0.1)
+    with patch("src.mcp.tools.whatsapp_mudslide.service.MudslideWhatsAppService.is_logged_in", return_value=False):
+        with patch("src.mcp.tools.browser_access.service.BrowserAccessService.whatsapp_send_payload") as mock_send:
+            mock_send.return_value = '{"status": "success"}'
+            
+            record = worker.submit_task(
+                prompt="Send a WhatsApp message to TestUserMock saying hello",
+                task_type="whatsapp",
+            )
+            
+            # Wait for async task execution
+            await asyncio.sleep(0.1)
 
-        assert record["status"] == "completed"
-        assert "Sid" in main_model.subagentTask
-        assert "Opened WhatsApp Web" in record["result"] or "sent" in record["result"].lower()
-        assert main_model.subagentActive is False
+            assert record["status"] == "completed"
+            assert "TestUserMock" in main_model.subagentTask
+            assert "Opened WhatsApp Web" in record["result"] or "sent" in record["result"].lower()
+            assert main_model.subagentActive is False
