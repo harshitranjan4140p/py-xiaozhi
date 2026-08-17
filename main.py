@@ -122,15 +122,25 @@ async def start_app(mode: str, protocol: str, skip_activation: bool) -> int:
     # 启动后台 Local MCP Hub 与 Ren Assistance 虚拟客户端
     _hub = None
     _assist_client = None
+    _external_bridge = None
     try:
         from src.mcp.headless_ren_assistance import (
             HeadlessRenAssistanceClient,
         )
         from src.mcp.local_hub import LocalMcpHub
+        from src.mcp.external_endpoint import ExternalMcpEndpointBridge
+        from src.mcp.mcp_server import McpServer
 
         _hub = LocalMcpHub(host="127.0.0.1", port=8765)
         await _hub.start()
         logger.info("Background Local MCP Hub auto-started on ws://127.0.0.1:8765")
+
+        # Auto-connect Secondary AI cloud MCP endpoint bridge (132 FastMCP tools)
+        _mcp_srv = McpServer()
+        _mcp_srv.add_common_tools()
+        _external_bridge = ExternalMcpEndpointBridge(_mcp_srv)
+        await _external_bridge.start()
+        logger.info("Secondary AI External MCP Endpoint Bridge connected")
 
         _assist_client = HeadlessRenAssistanceClient.get_instance()
         await _assist_client.start()
@@ -153,6 +163,11 @@ async def start_app(mode: str, protocol: str, skip_activation: bool) -> int:
             pass
         return await _container.run(mode=mode, protocol=protocol)
     finally:
+        if _external_bridge:
+            try:
+                await _external_bridge.stop()
+            except Exception:
+                pass
         if _assist_client:
             try:
                 await _assist_client.stop()

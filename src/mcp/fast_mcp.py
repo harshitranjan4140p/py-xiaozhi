@@ -15,7 +15,8 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, get_args, get_origin
+import types
+from typing import Any, Optional, Union, Literal, get_args, get_origin
 
 from src.constants.system import SystemConstants
 from src.logging import get_logger
@@ -28,22 +29,35 @@ def _py_type_to_json_schema(annotation: Any) -> dict[str, Any]:
     if annotation == inspect.Parameter.empty or annotation is Any:
         return {"type": "string"}
 
+    # Handle typing.Annotated[T, ...]
+    if hasattr(annotation, "__metadata__") and hasattr(annotation, "__origin__"):
+        annotation = annotation.__origin__
+
     origin = get_origin(annotation)
     if origin is not None:
-        # Handle Optional[T] / Union[T, None]
-        if origin is Union or (hasattr(annotation, "__name__") and annotation.__name__ == "Union"):
+        # Handle Union (Optional[T], T | None, Union[A, B])
+        if origin is Union or origin is getattr(types, "UnionType", None) or (
+            hasattr(annotation, "__name__") and annotation.__name__ == "Union"
+        ):
             args = [a for a in get_args(annotation) if a is not type(None)]
             if len(args) == 1:
                 return _py_type_to_json_schema(args[0])
             return {"type": "string"}
-        # Handle list / List[T]
-        if issubclass(origin, list) or origin is list:
+
+        # Handle Literal['a', 'b', 1, 2]
+        if origin is Literal or getattr(annotation, "__origin__", None) is Literal:
+            args = get_args(annotation)
+            return {"type": "string", "enum": list(args)}
+
+        # Handle list / List[T] / Sequence / Set
+        if (isinstance(origin, type) and issubclass(origin, (list, tuple, set))) or origin in (list, tuple, set):
             item_type = get_args(annotation)
             if item_type:
                 return {"type": "array", "items": _py_type_to_json_schema(item_type[0])}
             return {"type": "array", "items": {"type": "string"}}
-        # Handle dict / Dict[K, V]
-        if issubclass(origin, dict) or origin is dict:
+
+        # Handle dict / Dict[K, V] / Mapping
+        if (isinstance(origin, type) and issubclass(origin, dict)) or origin is dict:
             return {"type": "object"}
 
     if isinstance(annotation, type):
@@ -75,14 +89,18 @@ class FastMcpTool:
     parameters_schema: dict[str, Any]
     is_async: bool
     sensitive_result: bool = False
+    risk_tier: Optional[str] = None
 
     def to_json(self) -> dict[str, Any]:
         """Produce standard MCP tool schema."""
-        return {
+        data = {
             "name": self.name,
             "description": self.description,
             "inputSchema": self.parameters_schema,
         }
+        if self.risk_tier:
+            data["riskTier"] = self.risk_tier
+        return data
 
     async def call(self, arguments: dict[str, Any] | None = None) -> Any:
         """Invoke the tool with argument validation and type casting."""
@@ -144,6 +162,7 @@ class FastMCP:
         name: str | None = None,
         description: str | None = None,
         sensitive_result: bool = False,
+        risk_tier: Optional[str] = None,
     ) -> Callable:
         """Decorator to register a Python function as an MCP tool."""
 
@@ -181,10 +200,17 @@ class FastMCP:
                 parameters_schema=input_schema,
                 is_async=is_coroutine,
                 sensitive_result=sensitive_result,
+                risk_tier=risk_tier,
             )
 
             self.tools[tool_name] = tool_obj
-            logger.info("[FastMCP] Registered tool: %s", tool_name)
+            if risk_tier:
+                try:
+                    from src.mcp.broker import CapabilityBroker
+                    CapabilityBroker.get_instance().register_tool_policy(tool_name, risk_tier)
+                except Exception:
+                    pass
+            logger.info("[FastMCP] Registered tool: %s (risk=%s)", tool_name, risk_tier or "auto")
             return fn
 
         return decorator
@@ -197,6 +223,7 @@ class FastMCP:
             desc = getattr(tool, "description", "")
             schema = tool.to_json().get("inputSchema", {"type": "object", "properties": {}})
             is_async = inspect.iscoroutinefunction(tool.call)
+            risk_tier = getattr(tool, "risk_tier", None)
 
             tool_obj = FastMcpTool(
                 name=name,
@@ -205,8 +232,15 @@ class FastMCP:
                 parameters_schema=schema,
                 is_async=is_async,
                 sensitive_result=getattr(tool, "sensitive_result", False),
+                risk_tier=risk_tier,
             )
             self.tools[name] = tool_obj
+            if risk_tier:
+                try:
+                    from src.mcp.broker import CapabilityBroker
+                    CapabilityBroker.get_instance().register_tool_policy(name, risk_tier)
+                except Exception:
+                    pass
             logger.info("[FastMCP] Registered tool instance: %s", name)
 
     def set_send_callback(self, callback: Callable | None) -> None:
@@ -262,6 +296,9 @@ class FastMCP:
                     "serverInfo": {"name": self.name, "version": self.version},
                 }
                 await self._reply_result(request_id, result)
+            elif method == "notifications/initialized":
+                logger.debug("[FastMCP] Received notifications/initialized")
+                return
             elif method == "tools/list":
                 tools_list = [
                     t.to_json()
@@ -271,14 +308,54 @@ class FastMCP:
                 await self._reply_result(request_id, {"tools": tools_list})
             elif method in ("tools/call", "tool/call"):
                 tool_name = params.get("name") or params.get("tool_name")
-                arguments = params.get("arguments", {})
+                arguments = params.get("arguments", {}) or {}
                 if not tool_name or tool_name not in self.tools or self._is_disabled(tool_name):
                     await self._reply_error(request_id, f"Unknown tool: {tool_name}")
                     return
 
+                # CapabilityBroker Governance
+                from src.mcp.broker import CapabilityBroker
+                broker = CapabilityBroker.get_instance()
+                
+                # Check for explicit approval tokens or bypass
+                approval_token = arguments.pop("__approval_token__", None)
+                proposal_id = arguments.pop("__proposal_id__", None)
+                bypass_broker = arguments.pop("__bypass_broker__", False)
+
+                if proposal_id:
+                    ok, msg, record = broker.approve_proposal(proposal_id, approval_token)
+                    if not ok:
+                        await self._reply_result(request_id, {"status": "DENIED", "error": msg, "requires_approval": False})
+                        return
+                    action_id = record.action_id if record else None
+                else:
+                    decision = broker.evaluate_request(tool_name, arguments, bypass_approval=bypass_broker)
+                    if decision.requires_approval:
+                        await self._reply_result(request_id, {
+                            "status": "AWAITING_APPROVAL",
+                            "risk_tier": decision.risk_tier.value,
+                            "proposal_id": decision.proposal_id,
+                            "proposal_token": decision.proposal_token,
+                            "message": decision.reason,
+                            "requires_approval": True,
+                        })
+                        return
+                    if not decision.allowed:
+                        await self._reply_result(request_id, {
+                            "status": "DENIED",
+                            "risk_tier": decision.risk_tier.value,
+                            "reason": decision.reason,
+                            "error": decision.reason,
+                            "requires_approval": False,
+                        })
+                        return
+                    action_id = decision.record.action_id if decision.record else None
+
                 tool = self.tools[tool_name]
                 try:
                     res = await tool.call(arguments)
+                    if action_id:
+                        broker.record_execution_outcome(action_id, success=True, result=res)
                     # Standard MCP tool response format
                     try:
                         parsed_res = json.loads(res) if isinstance(res, str) else res
@@ -287,6 +364,8 @@ class FastMCP:
                     await self._reply_result(request_id, parsed_res)
                 except Exception as ex:
                     logger.error("[FastMCP] Tool '%s' execution error: %s", tool_name, ex, exc_info=True)
+                    if action_id:
+                        broker.record_execution_outcome(action_id, success=False, error=str(ex))
                     await self._reply_error(request_id, str(ex))
             else:
                 logger.warning("[FastMCP] Method not implemented: %s", method)

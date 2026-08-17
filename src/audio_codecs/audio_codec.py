@@ -10,6 +10,7 @@ from src.audio_codecs.audio_buffer import PcmFifo
 from src.audio_codecs.audio_converter import AudioConverter
 from src.audio_codecs.opus_codec import OpusCodec, parse_opus_toc
 from src.audio_codecs.stream_manager import AudioStreamManager
+from src.audio_codecs.watchdog import AudioPipelineWatchdog
 from src.constants.constants import AudioConfig
 from src.logging import get_logger
 from src.utils.audio_device import AudioDeviceManager, DeviceConfig
@@ -63,6 +64,9 @@ class AudioCodec:
         )
         self.converter = AudioConverter()
         self.stream_manager = None
+        self.watchdog = AudioPipelineWatchdog()
+        from src.audio_processing.silero_vad import SileroVAD
+        self.vad = SileroVAD()
 
         # TTS 与音乐分流：各自 FIFO，输出回调里混音（互不排队阻塞）
         self._tts_fifo = PcmFifo(
@@ -151,11 +155,13 @@ class AudioCodec:
         """
         if status and "overflow" not in str(status).lower():
             logger.warning(f"输入流状态: {status}")
+            self.watchdog.record_audio_error(str(status))
 
         if self._is_closing:
             return
 
         try:
+            self.watchdog.record_input_frame(frames)
             # 1. 格式转换（下混 + 重采样）
             # 保留 indata 的 (frames, channels) 形状，让 downmix_to_mono 正确下混
             audio_converted = self.converter.convert_input(
@@ -167,6 +173,12 @@ class AudioCodec:
             # 1.5 AEC：以播放回调抽取的 far 参考消回声（旁路时原样返回）
             if self._aec is not None and self._aec.active:
                 audio_converted = self._aec.process_near(audio_converted)
+
+            # 1.8 On-Device VAD Speech Activity Detection
+            try:
+                self.vad.process_chunk(audio_converted)
+            except Exception as e:
+                logger.debug("VAD processing error: %s", e)
 
             # 2. Opus 编码（float32 输入）
             if self._encoded_callback:
@@ -187,6 +199,7 @@ class AudioCodec:
                         logger.warning(f"监听器处理失败: {e}", exc_info=True)
 
         except Exception as e:
+            self.watchdog.record_audio_error(e)
             logger.error(f"输入回调错误: {e}", exc_info=True)
 
     def _output_callback(self, outdata, frames, time_info, status):
@@ -204,6 +217,7 @@ class AudioCodec:
             time_info: 时间信息
             status: 状态标志
         """
+        self.watchdog.record_output_frame(frames)
         if status:
             # 限流：回调内写日志（文件 IO）本身会加剧欠载，2 秒最多一条
             now = time.monotonic()
@@ -596,26 +610,38 @@ class AudioCodec:
 
         try:
             # 1. 停止音频流（同步）
-            if self.stream_manager:
-                self.stream_manager.stop()
+            stream_mgr = getattr(self, "stream_manager", None)
+            if stream_mgr:
+                stream_mgr.stop()
 
             # 2. 清空队列（同步版本）
-            count = self._tts_fifo.clear() + self._music_fifo.clear()
+            tts_fifo = getattr(self, "_tts_fifo", None)
+            music_fifo = getattr(self, "_music_fifo", None)
+            count = 0
+            if tts_fifo:
+                count += tts_fifo.clear()
+            if music_fifo:
+                count += music_fifo.clear()
             if count > 0:
                 logger.debug(f"析构函数清空了 {count} 样本音频")
 
             # 3. 释放转换器（同步，含 soxr 重采样器）
-            if self.converter:
-                self.converter.close()
+            conv = getattr(self, "converter", None)
+            if conv:
+                conv.close()
 
             # 4. 释放 Opus（同步）
-            if self.opus_codec:
-                self.opus_codec.close()
+            opus = getattr(self, "opus_codec", None)
+            if opus:
+                opus.close()
 
             # 5. 清理监听器（同步）
             try:
-                with self._listeners_lock:
-                    self._audio_listeners.clear()
+                lock = getattr(self, "_listeners_lock", None)
+                listeners = getattr(self, "_audio_listeners", None)
+                if lock and listeners is not None:
+                    with lock:
+                        listeners.clear()
             except Exception as e:
                 logger.warning(
                     f"清理音频监听器失败（锁可能已损坏）: {e}", exc_info=True

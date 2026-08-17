@@ -50,6 +50,24 @@ class DeepAgentWorker:
             for t in self._tasks.values()
         )
 
+    def _evict_old_tasks(self, max_completed_age_seconds: float = 3600.0) -> None:
+        """Evict completed/failed tasks older than max_completed_age_seconds (default: 1 hour).
+
+        Prevents the _tasks dict from growing unboundedly over long sessions.
+        Inspired by AutoGen v0.4's explicit task lifecycle management.
+        """
+        cutoff = time.time() - max_completed_age_seconds
+        stale_keys = [
+            k for k, v in self._tasks.items()
+            if v.get("status") in ("completed", "failed")
+            and v.get("completed_at") is not None
+            and v["completed_at"] < cutoff
+        ]
+        for k in stale_keys:
+            del self._tasks[k]
+        if stale_keys:
+            logger.debug("DeepAgentWorker: evicted %d stale tasks", len(stale_keys))
+
     def submit_task(
         self,
         prompt: str,
@@ -57,6 +75,9 @@ class DeepAgentWorker:
         context: str = "",
     ) -> dict[str, Any]:
         """Submit a task to be processed asynchronously."""
+        # Evict stale completed/failed tasks before adding new ones (prevents memory leak)
+        self._evict_old_tasks()
+
         task_id = uuid.uuid4().hex[:8]
         now = time.time()
         record = {
@@ -77,8 +98,8 @@ class DeepAgentWorker:
 
         self._emit_activity("WORKING", task_id, prompt, "Task initialized")
 
-        # Trigger background execution
-        asyncio.create_task(self._process_task(record))
+        # Trigger background execution with a named task for debuggability
+        asyncio.create_task(self._process_task(record), name=f"deep_agent_{task_id}")
         return record
 
     def update_progress(self, task_id: str, message: str) -> None:

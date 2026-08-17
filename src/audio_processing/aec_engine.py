@@ -111,7 +111,10 @@ class AecEngine:
                     self._near_rate,
                     num_channels=1,
                     dtype="float32",
-                    quality="QQ",
+                    quality="LQ",  # Low Quality: fast but cleaner than QQ for AEC reference path.
+                    # QQ (Quick Quality) can introduce audible artifacts that confuse the AEC
+                    # filter. LQ provides much better signal fidelity with minimal CPU overhead.
+                    # Ref: ByteDance ICASSP 2023 AEC paper, soxr documentation.
                 )
             self._active = True
             logger.info(
@@ -247,6 +250,15 @@ class AecEngine:
                 mono = self._far_resampler.resample_chunk(mono, last=False)
             if len(mono):
                 self._far_buffer = np.concatenate((self._far_buffer, mono))
+
+        # Fix: cap _far_buffer to ~500ms of audio at 16kHz to prevent unbounded growth
+        # when process_reverse_stream fails before the 5-error auto-bypass kicks in.
+        # 16000 samples/s * 0.5s = 8000 samples max.
+        _MAX_FAR_SAMPLES = 8000
+        if len(self._far_buffer) > _MAX_FAR_SAMPLES:
+            overflow = len(self._far_buffer) - _MAX_FAR_SAMPLES
+            self._far_buffer = self._far_buffer[overflow:]
+            logger.debug("AEC: _far_buffer capped, dropped %d samples", overflow)
 
         n_frames = len(self._far_buffer) // self._frame
         if n_frames == 0:

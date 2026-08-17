@@ -311,10 +311,20 @@ class ScreenshotCamera(BaseCamera):
                 except Exception:
                     pass
 
-            width = user32.GetSystemMetrics(0)
-            height = user32.GetSystemMetrics(1)
+            # 3. Query Virtual Screen metrics to capture all monitors merged into a single image
+            # SM_XVIRTUALSCREEN=76, SM_YVIRTUALSCREEN=77, SM_CXVIRTUALSCREEN=78, SM_CYVIRTUALSCREEN=79
+            left = user32.GetSystemMetrics(76)
+            top = user32.GetSystemMetrics(77)
+            width = user32.GetSystemMetrics(78)
+            height = user32.GetSystemMetrics(79)
+
             if width <= 0 or height <= 0:
-                width, height = 1920, 1080
+                # Fallback to primary screen metrics if virtual screen not reported
+                left, top = 0, 0
+                width = user32.GetSystemMetrics(0)
+                height = user32.GetSystemMetrics(1)
+                if width <= 0 or height <= 0:
+                    width, height = 1920, 1080
 
             hwnd = user32.GetDesktopWindow()
             hdc = user32.GetWindowDC(hwnd)
@@ -325,8 +335,8 @@ class ScreenshotCamera(BaseCamera):
             hbmp = gdi32.CreateCompatibleBitmap(hdc, width, height)
             gdi32.SelectObject(hcdc, hbmp)
 
-            # BitBlt with SRCCOPY | CAPTUREBLT (0x40CC0020)
-            gdi32.BitBlt(hcdc, 0, 0, width, height, hdc, 0, 0, 0x40CC0020)
+            # BitBlt from virtual screen coordinates (left, top) with SRCCOPY | CAPTUREBLT (0x40CC0020)
+            gdi32.BitBlt(hcdc, 0, 0, width, height, hdc, left, top, 0x40CC0020)
 
             bmpinfo = _BITMAPINFO()
             bmpinfo.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
@@ -353,7 +363,7 @@ class ScreenshotCamera(BaseCamera):
 
             byte_io = io.BytesIO()
             image.save(byte_io, format="JPEG", quality=85)
-            logger.info("Windows screenshot successfully captured (%dx%d, %d bytes)", width, height, len(byte_io.getvalue()))
+            logger.info("Windows dual-screen screenshot successfully captured (%dx%d [left=%d, top=%d], %d bytes)", width, height, left, top, len(byte_io.getvalue()))
             return byte_io.getvalue()
 
         except Exception as e:

@@ -70,6 +70,14 @@ gui = [
     "qasync>=0.27.1",
 ]
 
+# AI memory extras: real sentence-embedding semantic search in Mem0.
+# Without this, mem0_engine.py gracefully falls back to keyword (Jaccard) matching.
+# Install: uv sync --extra ai-memory  |  pip install '.[ai-memory]'
+# Model: all-MiniLM-L6-v2 (22MB, CPU-optimized) — see MemGPT (Berkeley 2023), Mem0/HippoRAG (Stanford 2024)
+ai-memory = [
+    "sentence-transformers>=2.7.0",
+]
+
 # macOS 特定依赖 (已通过环境标记自动安装，保留用于显式安装)
 macos = [
     "applescript>=2021.2.9",

@@ -64,3 +64,9 @@ def register_capability_tools(add_tool: Callable[[McpTool], None]) -> None:
     )
     add_tool(tool)
     logger.info("Registered capability overview MCP tool")
+
+    try:
+        from src.mcp.tools.capabilities.gin_tools import register_gin_tools
+        register_gin_tools(add_tool)
+    except Exception as e:
+        logger.warning("Failed to register GIN tools: %s", e)

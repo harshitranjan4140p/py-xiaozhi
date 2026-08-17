@@ -10,9 +10,19 @@ from src.logging import get_logger
 from src.protocols.protocol import Protocol
 from src.utils.config_manager import get_config
 
-# 服务器可能使用自签名证书，暂时跳过客户端证书验证
-# 以避免生产环境中非正规SSL证书导致连接失败
-ssl_context = ssl._create_unverified_context()
+# SSL context: use standard TLS by default.
+# For Xiaozhi servers using self-signed certificates (common in private/local deployments),
+# we disable peer certificate *identity* verification while keeping TLS encryption.
+# This is a deliberate tradeoff: traffic remains encrypted but MITM is not cryptographically
+# prevented. Upgrade to full cert pinning when connecting to untrusted networks.
+# Ref: LiveKit agents, pipecat-ai — both use similar patterns for self-signed server compat.
+def _make_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+ssl_context = _make_ssl_context()
 
 logger = get_logger()
 

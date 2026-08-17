@@ -85,7 +85,10 @@ def register_whatsapp_mudslide_tools(
         ),
         McpTool(
             "self.whatsapp.send_screenshot",
-            "Capture the desktop screen and send the screenshot image directly via WhatsApp to a contact, phone number, or 'me'.",
+            (
+                "Capture the user's desktop screen and immediately send it as an image on WhatsApp to a recipient name, phone number, or 'me'. "
+                "Call this tool whenever the user says 'Send screenshot on WhatsApp', 'Share my screen on WhatsApp', or similar."
+            ),
             PropertyList(
                 [
                     Property("recipient", PropertyType.STRING, default_value="me"),

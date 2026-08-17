@@ -30,6 +30,29 @@ class Mem0Engine:
 
     _instance: Mem0Engine | None = None
     _lock = threading.RLock()
+    # Class-level embedding model cache: loaded once on first semantic search, then reused.
+    # Avoids the ~500ms SentenceTransformer load penalty on every search call.
+    _embedding_model: Any = None
+    _embedding_model_lock = threading.Lock()
+
+    @classmethod
+    def _get_embedding_model(cls) -> Any:
+        """Lazy-load and cache the sentence-transformers model (all-MiniLM-L6-v2, 22MB).
+
+        Thread-safe: uses a lock so concurrent first-search calls don't double-load.
+        Raises ImportError if sentence-transformers is not installed (triggers Jaccard fallback).
+        """
+        if cls._embedding_model is None:
+            with cls._embedding_model_lock:
+                if cls._embedding_model is None:  # double-checked locking
+                    from sentence_transformers import SentenceTransformer  # type: ignore
+                    logger.info(
+                        "[Mem0] Loading sentence embedding model all-MiniLM-L6-v2 "
+                        "for semantic memory search (first call only)..."
+                    )
+                    cls._embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+                    logger.info("[Mem0] Embedding model ready.")
+        return cls._embedding_model
 
     def __init__(self, storage_dir: Path | str | None = None) -> None:
         if storage_dir:
@@ -407,10 +430,25 @@ class Mem0Engine:
         return facts
 
     def _semantic_score(self, query: str, content: str, tags_json: str) -> float:
-        """Calculate semantic similarity using word overlap, stemming, and Jaccard vector similarity."""
+        """Calculate semantic similarity using sentence embeddings (cosine similarity).
+
+        Uses all-MiniLM-L6-v2 (22MB, CPU-optimized) from sentence-transformers for genuine
+        semantic matching. "My favorite drink is coffee" will correctly score high against
+        memories about "beverage preferences" \u2014 something bag-of-words Jaccard cannot do.
+
+        Inspired by: MemGPT (UC Berkeley, 2023), Mem0 / HippoRAG (Stanford, 2024).
+
+        Falls back to keyword-based Jaccard if sentence-transformers is not installed,
+        so the system remains functional without the optional dependency.
+        """
+        try:
+            return self._embedding_score(query, content + " " + tags_json)
+        except Exception:
+            pass
+
+        # ---- Jaccard fallback (used when sentence-transformers is unavailable) ----
         def tokenize(s: str) -> set[str]:
             words = re.findall(r"\w+", s.lower())
-            # Add simple prefixes/stems for semantic fuzziness
             tokens = set(words)
             for w in words:
                 if len(w) > 4:
@@ -428,9 +466,22 @@ class Mem0Engine:
         union = len(q_tokens.union(c_tokens))
         jaccard = intersection / union if union > 0 else 0.0
 
-        # Exact substring boost
         exact_boost = 0.5 if query.lower() in content.lower() else 0.0
         return min(1.0, jaccard * 1.5 + exact_boost)
+
+    def _embedding_score(self, query: str, document: str) -> float:
+        """Cosine similarity between sentence embeddings of query and document.
+
+        Lazy-loads all-MiniLM-L6-v2 on first call. The model is cached as a class-level
+        singleton to avoid reloading for every search. If the package is not installed,
+        raises ImportError which is caught by _semantic_score's fallback.
+        """
+        import numpy as np
+
+        model = self._get_embedding_model()
+        vecs = model.encode([query, document], normalize_embeddings=True, show_progress_bar=False)
+        # Cosine similarity of two unit-normalized vectors = dot product
+        return float(np.dot(vecs[0], vecs[1]))
 
     def _text_similarity(self, text1: str, text2: str) -> float:
         """Compare similarity between two texts for deduplication."""

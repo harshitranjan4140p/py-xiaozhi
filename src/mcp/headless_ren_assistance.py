@@ -19,7 +19,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 import aiohttp
-import websockets
+
+try:
+    import websockets
+except ImportError:
+    websockets = None
 
 from src.constants.system import SystemConstants
 from src.logging import get_logger
@@ -28,7 +32,15 @@ from src.utils.config_manager import get_config
 
 logger = get_logger()
 
-ssl_context = ssl._create_unverified_context()
+# SSL context for Ren Assistance cloud connection — see websocket_protocol.py for rationale.
+# TLS encryption is active; peer cert identity verification is relaxed for self-signed servers.
+def _make_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+ssl_context = _make_ssl_context()
 
 
 class VirtualDeviceIdentity:
@@ -138,15 +150,16 @@ class HeadlessRenAssistanceClient:
     async def get_pairing_code(self) -> dict[str, Any]:
         """Request a 6-digit activation code from Xiaozhi OTA server to pair in Console."""
         try:
-            config = get_config()
-            ota_url = config.get_config("SYSTEM_OPTIONS.NETWORK.OTA_VERSION_URL")
+            from src.utils.config_manager import initialize_config, get_config
+            config = initialize_config()
+            ota_url = config.get_config("SYSTEM_OPTIONS.NETWORK.OTA_VERSION_URL") or "https://api.tenclass.net/xiaozhi/ota/"
             client_id = config.get_config("SYSTEM_OPTIONS.CLIENT_ID") or "python-client"
         except Exception:
-            ota_url = "https://api.xiaozhi.me/ota/"
+            ota_url = "https://api.tenclass.net/xiaozhi/ota/"
             client_id = "python-client"
 
         if not ota_url:
-            ota_url = "https://api.xiaozhi.me/ota/"
+            ota_url = "https://api.tenclass.net/xiaozhi/ota/"
 
         mac = self.identity.mac_address
 
@@ -221,15 +234,16 @@ class HeadlessRenAssistanceClient:
     ) -> bool:
         """Poll the /activate endpoint with serial_number and HMAC signature while user clicks Link in Console."""
         try:
-            config = get_config()
-            ota_url = config.get_config("SYSTEM_OPTIONS.NETWORK.OTA_VERSION_URL")
+            from src.utils.config_manager import initialize_config, get_config
+            config = initialize_config()
+            ota_url = config.get_config("SYSTEM_OPTIONS.NETWORK.OTA_VERSION_URL") or "https://api.tenclass.net/xiaozhi/ota/"
             client_id = config.get_config("SYSTEM_OPTIONS.CLIENT_ID") or "python-client"
         except Exception:
-            ota_url = "https://api.xiaozhi.me/ota/"
+            ota_url = "https://api.tenclass.net/xiaozhi/ota/"
             client_id = "python-client"
 
         if not ota_url:
-            ota_url = "https://api.xiaozhi.me/ota/"
+            ota_url = "https://api.tenclass.net/xiaozhi/ota/"
 
         activate_url = f"{ota_url.rstrip('/')}/activate"
         mac = self.identity.mac_address
@@ -306,10 +320,11 @@ class HeadlessRenAssistanceClient:
     async def _connection_loop(self) -> None:
         while self._running:
             try:
-                config = get_config()
+                from src.utils.config_manager import initialize_config, get_config
+                config = initialize_config()
                 ws_url = config.get_config(
                     "SYSTEM_OPTIONS.NETWORK.WEBSOCKET_URL"
-                ) or "wss://api.xiaozhi.me/v1/connection"
+                ) or "wss://api.tenclass.net/xiaozhi/v1/"
                 access_token = (
                     config.get_config(
                         "SYSTEM_OPTIONS.NETWORK.WEBSOCKET_ACCESS_TOKEN"
@@ -317,7 +332,7 @@ class HeadlessRenAssistanceClient:
                     or "test-token"
                 )
             except Exception:
-                ws_url = "wss://api.xiaozhi.me/v1/connection"
+                ws_url = "wss://api.tenclass.net/xiaozhi/v1/"
                 access_token = "test-token"
 
             headers = {
@@ -443,6 +458,15 @@ class HeadlessRenAssistanceClient:
             return f"Action executed for: {prompt}"
 
         loop = asyncio.get_running_loop()
+
+        # Fix: if a prior future is still pending (concurrent call), cancel it explicitly
+        # so the old caller gets a CancelledError rather than hanging forever.
+        if self._current_session_future and not self._current_session_future.done():
+            logger.warning(
+                "request_reasoning: cancelling pending future from prior concurrent call"
+            )
+            self._current_session_future.cancel()
+
         future: asyncio.Future[str] = loop.create_future()
         self._current_session_future = future
         self._current_response_chunks.clear()
@@ -460,6 +484,60 @@ class HeadlessRenAssistanceClient:
             result = await asyncio.wait_for(future, timeout=timeout)
             return result
         except asyncio.TimeoutError:
+            logger.warning("request_reasoning timed out after %.1fs for: %s", timeout, prompt[:80])
             return f"Task completed with partial output: {prompt[:100]}"
+        except asyncio.CancelledError:
+            logger.debug("request_reasoning future was cancelled (concurrent call superseded this one)")
+            return f"Superseded by newer request: {prompt[:60]}"
         finally:
             self._current_session_future = None
+
+    async def compile_memory_exchange(
+        self, user_text: str, assistant_text: str, timeout: float = 25.0
+    ) -> dict[str, Any]:
+        """🦉 Night Owl: Use secondary headless agent to compile conversational turn into GIN memory state."""
+        prompt = (
+            "You are GIN Core's Memory Compiler. Interpret this conversational exchange. "
+            "Return ONE strict JSON object ONLY with no markdown formatting.\n\n"
+            f"User: {user_text}\n"
+            f"Assistant: {assistant_text}\n\n"
+            "Required JSON Schema:\n"
+            "{\n"
+            '  "act": "affirm|reject|correct|request|question|constraint|preference|commitment|inform|social",\n'
+            '  "confidence": 0.95,\n'
+            '  "situationMode": "continue|start|suspend|resume|complete",\n'
+            '  "situationTitle": "optional short project/situation title",\n'
+            '  "goal": "optional current goal",\n'
+            '  "referents": ["it = document", "they = team"],\n'
+            '  "constraints": [],\n'
+            '  "commitments": [],\n'
+            '  "memoryProposals": [{"kind": "preference|semantic", "text": "fact text", "subject": "Owner", "predicate": "...", "value": "..."}]\n'
+            "}"
+        )
+
+        try:
+            raw_res = await self.request_reasoning(prompt, timeout=timeout)
+            # Strip markdown fences if present
+            clean_res = raw_res.strip()
+            if clean_res.startswith("```"):
+                clean_res = re.sub(r"^```(?:json)?\s*", "", clean_res)
+                clean_res = re.sub(r"\s*```$", "", clean_res)
+
+            parsed = json.loads(clean_res)
+            if isinstance(parsed, dict):
+                from src.memory.gin_continuity import GinContinuityEngine
+                GinContinuityEngine.get_instance().compile_settled_exchange_sync(parsed)
+                return parsed
+        except Exception as e:
+            logger.debug("compile_memory_exchange non-critical parse/fallback: %s", e)
+
+        # Fallback deterministic extraction
+        fallback: dict[str, Any] = {
+            "act": "inform",
+            "confidence": 0.8,
+            "situationMode": "continue",
+            "referents": [],
+            "memoryProposals": [],
+        }
+        return fallback
+

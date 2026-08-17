@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from typing import Any
 
 import paho.mqtt.client as mqtt
 
@@ -216,16 +217,25 @@ class MqttProtocol(Protocol):
 
         connect_future = self.loop.create_future()
 
+        def _safe_resolve_future(fut: asyncio.Future, result: Any = None, exc: Exception | None = None) -> None:
+            if not fut.done():
+                if exc is not None:
+                    fut.set_exception(exc)
+                else:
+                    fut.set_result(result)
+
         def on_connect_callback(client, userdata, flags, rc, properties=None):
             if rc == 0:
                 logger.info("已连接到MQTT服务器")
                 self._last_activity_time = time.time()
-                self.loop.call_soon_threadsafe(lambda: connect_future.set_result(True))
+                self.loop.call_soon_threadsafe(
+                    lambda: _safe_resolve_future(connect_future, True)
+                )
             else:
                 logger.error(f"连接MQTT服务器失败，返回码: {rc}")
                 self.loop.call_soon_threadsafe(
-                    lambda: connect_future.set_exception(
-                        Exception(f"连接MQTT服务器失败，返回码: {rc}")
+                    lambda: _safe_resolve_future(
+                        connect_future, exc=Exception(f"连接MQTT服务器失败，返回码: {rc}")
                     )
                 )
 

@@ -93,11 +93,10 @@ def register_screenshot_tools(
         McpTool(
             "take_screenshot",
             (
-                "Capture and visually analyze the user's Windows desktop using XiaoZhi's vision service. "
-                "Call this only when the user explicitly asks you to look at, read, inspect, or diagnose what is on the screen. "
-                "It can identify applications, visible text, UI elements, errors, and multiple displays. "
-                "Set question to exactly what should be inspected. display may be 'main', 'secondary', a display number, or empty for all displays. "
-                "The screenshot leaves the PC and is sent to XiaoZhi's configured vision endpoint."
+                "Capture and visually inspect/analyze the user's desktop screen. "
+                "Use this tool when the user asks you to look at, inspect, read, or diagnose what is on their screen. "
+                "NOTE: Do NOT use this tool if the user wants to SEND or SHARE a screenshot on WhatsApp. "
+                "To send a screenshot to WhatsApp, call 'self.whatsapp.send_screenshot' instead."
             ),
             PropertyList(
                 [

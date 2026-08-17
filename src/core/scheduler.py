@@ -51,11 +51,23 @@ class Scheduler:
                     data = json.loads(self._storage_path.read_text(encoding="utf-8"))
                     if isinstance(data, list):
                         self._reminders = data
+                        self._prune_stale_records()
                 except Exception as e:
                     logger.warning("Failed to load reminders file: %s", e)
                     self._reminders = []
             else:
                 self._reminders = []
+
+    def _prune_stale_records(self, max_history_days: int = 7) -> None:
+        """Prune historical triggered/cancelled reminders older than max_history_days (default 7 days)."""
+        cutoff = time.time() - (max_history_days * 86400)
+        before = len(self._reminders)
+        self._reminders = [
+            r for r in self._reminders
+            if r.get("status") == "pending" or r.get("trigger_at", r.get("created_at", 0)) > cutoff
+        ]
+        if len(self._reminders) < before:
+            logger.debug("Scheduler: pruned %d expired reminder records", before - len(self._reminders))
 
     def _save(self) -> None:
         with self._lock:
@@ -104,8 +116,12 @@ class Scheduler:
         *,
         category: str = "general",
         metadata: dict[str, Any] | None = None,
+        persistent_loop: bool = False,
+        interval_sec: int = 20,
+        max_repeats: int = 15,
+        condition_to_stop: str | None = None,
     ) -> dict[str, Any]:
-        """Schedule a new reminder."""
+        """Schedule a new reminder, with optional persistent follow-up looping."""
         delay_sec = self.parse_time_offset(time_spec)
         now = time.time()
         trigger_at = now + delay_sec
@@ -121,13 +137,21 @@ class Scheduler:
             "due_iso": due_iso,
             "status": "pending",
             "metadata": metadata or {},
+            "persistent_loop": persistent_loop,
+            "interval_sec": interval_sec,
+            "max_repeats": max_repeats,
+            "repeat_count": 0,
+            "condition_to_stop": condition_to_stop or message.strip(),
         }
 
         with self._lock:
             self._reminders.append(entry)
             self._save()
 
-        logger.info("Scheduled reminder [%s] '%s' in %.1fs (%s)", reminder_id, message, delay_sec, due_iso)
+        logger.info(
+            "Scheduled reminder [%s] '%s' in %.1fs (persistent=%s, interval=%ss)",
+            reminder_id, message, delay_sec, persistent_loop, interval_sec,
+        )
         return entry
 
     def check_pending(self, now: float | None = None) -> list[dict[str, Any]]:
@@ -138,9 +162,24 @@ class Scheduler:
         with self._lock:
             for r in self._reminders:
                 if r.get("status") == "pending" and r.get("trigger_at", 0) <= current:
-                    r["status"] = "triggered"
-                    r["triggered_at"] = current
-                    triggered.append(r)
+                    is_loop = r.get("persistent_loop", False)
+                    repeat_cnt = r.get("repeat_count", 0)
+                    max_reps = r.get("max_repeats", 15)
+
+                    if is_loop and repeat_cnt < max_reps:
+                        # Schedule next follow-up occurrence
+                        r["repeat_count"] = repeat_cnt + 1
+                        r["trigger_at"] = current + r.get("interval_sec", 20)
+                        r["last_fired_at"] = current
+                        triggered.append(dict(r))  # emit copy for firing
+                        logger.info(
+                            "Persistent reminder [%s] fired #%d. Next follow-up in %ds",
+                            r.get("id"), r["repeat_count"], r.get("interval_sec", 20),
+                        )
+                    else:
+                        r["status"] = "triggered"
+                        r["triggered_at"] = current
+                        triggered.append(r)
 
             if triggered:
                 self._save()
@@ -153,6 +192,24 @@ class Scheduler:
                     logger.error("Reminder listener error: %s", e)
 
         return triggered
+
+    def resolve_persistent_reminder(self, condition_or_id: str) -> bool:
+        """Terminate a persistent reminder loop when the user confirms completion (e.g. 'drank water')."""
+        needle = condition_or_id.lower().strip()
+        with self._lock:
+            for r in self._reminders:
+                if r.get("status") == "pending" and r.get("persistent_loop"):
+                    r_id = r.get("id", "").lower()
+                    r_cond = str(r.get("condition_to_stop", "")).lower()
+                    r_msg = str(r.get("message", "")).lower()
+
+                    if needle in r_id or needle in r_cond or needle in r_msg or r_cond in needle:
+                        r["status"] = "completed"
+                        r["resolved_at"] = time.time()
+                        self._save()
+                        logger.info("✅ Resolved persistent reminder [%s] on condition '%s'", r.get("id"), condition_or_id)
+                        return True
+        return False
 
     def list_active(self) -> list[dict[str, Any]]:
         """List all upcoming active reminders."""

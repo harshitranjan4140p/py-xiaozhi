@@ -20,6 +20,7 @@ class WakeWordDetector:
 
     def __init__(self):
         self.audio_codec = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._running = False
         self._paused = False
         self._detection_task = None
@@ -294,12 +295,23 @@ class WakeWordDetector:
         if self._audio_queue is None:
             return
 
+        if self._loop and not self._loop.is_closed():
+            try:
+                self._loop.call_soon_threadsafe(self._enqueue_audio, audio_data)
+            except Exception as e:
+                logger.debug(f"跨线程调度音频入队失败: {e}")
+
+    def _enqueue_audio(self, audio_data: np.ndarray):
+        """在事件循环线程安全将音频帧放入检测队列."""
+        if self._audio_queue is None or not self._running or self._paused:
+            return
+
         try:
-            self._audio_queue.put_nowait(audio_data.copy())
+            self._audio_queue.put_nowait(audio_data)
         except asyncio.QueueFull:
             try:
                 self._audio_queue.get_nowait()
-                self._audio_queue.put_nowait(audio_data.copy())
+                self._audio_queue.put_nowait(audio_data)
             except (asyncio.QueueEmpty, asyncio.QueueFull):
                 pass
         except Exception as e:
@@ -315,6 +327,7 @@ class WakeWordDetector:
             return False
 
         try:
+            self._loop = asyncio.get_running_loop()
             self.audio_codec = audio_codec
             self._running = True
             self._paused = False

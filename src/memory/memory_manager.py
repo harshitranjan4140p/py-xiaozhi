@@ -107,6 +107,18 @@ class MemoryManager:
             self._save_history()
             logger.debug("Logged conversation turn: %s: %s", role, text_clean[:60])
 
+        try:
+            from src.memory.gin_continuity import GinContinuityEngine
+            engine = GinContinuityEngine.get_instance()
+            if role == "user":
+                engine.evidence_journal.record_turn_start(
+                    turn_id=f"turn_{int(time.time()*1000)}",
+                    session_id="default_session",
+                    user_input=text_clean,
+                )
+        except Exception as e:
+            logger.debug("GinContinuityEngine journal bridge: %s", e)
+
     def get_recent_history(self, limit: int = 10) -> list[dict[str, Any]]:
         """Retrieve recent dialogue history across all sessions."""
         with self._lock:
@@ -132,6 +144,12 @@ class MemoryManager:
         user_id: str = "default_user",
     ) -> dict[str, Any]:
         """Store a fact or preference in persistent memory using Mem0."""
+        try:
+            from src.memory.gin_continuity import GinContinuityEngine
+            GinContinuityEngine.get_instance().register_user_fact(content)
+        except Exception:
+            pass
+
         return self.engine.add_memory(
             content=content,
             user_id=user_id,

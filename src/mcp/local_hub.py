@@ -92,9 +92,10 @@ class LocalMcpHub:
         client_addr = websocket.remote_address
         logger.info("Client connected to Local MCP Hub: %s", client_addr)
 
-        async def send_response(payload: dict[str, Any]) -> None:
+        async def send_response(payload: dict[str, Any] | str) -> None:
             if not websocket.closed:
-                await websocket.send(json.dumps(payload, ensure_ascii=False))
+                text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+                await websocket.send(text)
 
         try:
             async for message in websocket:
@@ -108,9 +109,8 @@ class LocalMcpHub:
                         data, send_callback=send_response
                     )
                     if response is not None:
-                        await websocket.send(
-                            json.dumps(response, ensure_ascii=False)
-                        )
+                        text = response if isinstance(response, str) else json.dumps(response, ensure_ascii=False)
+                        await websocket.send(text)
                 except json.JSONDecodeError:
                     await websocket.send(
                         json.dumps(

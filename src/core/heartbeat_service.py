@@ -10,6 +10,7 @@ import asyncio
 import json
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from src.awareness import MailPrioritizer
@@ -22,6 +23,9 @@ from src.mcp.tools.whatsapp_mudslide.inbound_service import WhatsAppInboundServi
 from src.memory.memory_manager import MemoryManager
 
 logger = get_logger()
+
+# Path to persist seen email UIDs across restarts — prevents re-alerting on unread emails
+_SEEN_UIDS_PATH = Path(".runtime") / "seen_email_uids.json"
 
 
 class HeartbeatService:
@@ -47,7 +51,37 @@ class HeartbeatService:
         self._task: asyncio.Task | None = None
         self._tick_count = 0
         self._last_mail_check_at = 0.0
-        self._seen_uids: dict[str, set[str]] = {}
+        # Fix: load seen UIDs from disk so dedup persists across restarts.
+        # Without this, every restart re-processes all unread emails, firing urgent alerts again.
+        self._seen_uids: dict[str, set[str]] = self._load_seen_uids()
+        # Fix: lock prevents concurrent triage runs when a slow Gmail API takes > 60s
+        self._triage_lock: asyncio.Lock = asyncio.Lock()
+
+    # ────────────────────────────── Persistence helpers ──────────────────────────────
+
+    def _load_seen_uids(self) -> dict[str, set[str]]:
+        """Load persisted seen email UIDs from disk."""
+        try:
+            _SEEN_UIDS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            if _SEEN_UIDS_PATH.exists():
+                raw = json.loads(_SEEN_UIDS_PATH.read_text(encoding="utf-8"))
+                return {account: set(uids) for account, uids in raw.items()}
+        except Exception as e:
+            logger.debug("Could not load seen_email_uids.json: %s", e)
+        return {}
+
+    def _save_seen_uids(self) -> None:
+        """Persist seen email UIDs to disk."""
+        try:
+            _SEEN_UIDS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            serializable = {account: list(uids) for account, uids in self._seen_uids.items()}
+            _SEEN_UIDS_PATH.write_text(
+                json.dumps(serializable, ensure_ascii=False), encoding="utf-8"
+            )
+        except Exception as e:
+            logger.debug("Could not save seen_email_uids.json: %s", e)
+
+    # ─────────────────────────────── Lifecycle ───────────────────────────────────────
 
     async def start(self) -> None:
         """Start the autonomous heartbeat service."""
@@ -118,10 +152,17 @@ class HeartbeatService:
                 logger.debug("Failed logging reminder to memory: %s", mem_err)
 
         # 2. Autonomous Background Gmail & WhatsApp Triage
+        # Fix: _triage_lock ensures only one triage run at a time — if Gmail API is slow
+        # and takes >60s, the next tick skips rather than running a concurrent triage
+        # that could schedule duplicate reminders for the same email.
         mail_triage_count = 0
         if (now - self._last_mail_check_at) >= self.mail_check_interval:
-            self._last_mail_check_at = now
-            mail_triage_count = await self._triage_gmail(now)
+            if self._triage_lock.locked():
+                logger.debug("HeartbeatService: Gmail triage still running, skipping this tick")
+            else:
+                self._last_mail_check_at = now
+                async with self._triage_lock:
+                    mail_triage_count = await self._triage_gmail(now)
 
         wa_triage_count = 0
         try:
@@ -182,6 +223,8 @@ class HeartbeatService:
                     if uid in self._seen_uids[alias]:
                         continue
                     self._seen_uids[alias].add(uid)
+                    # Persist immediately so dedup survives restarts
+                    self._save_seen_uids()
                     processed_count += 1
 
                     assessment = self.prioritizer.assess(msg)

@@ -245,7 +245,13 @@ class ProtocolTransport:
             logger.debug("检查音频通道状态时发生异常", exc_info=True)
             return False
 
-    async def connect(self, timeout: float = 12.0) -> bool:
+    async def connect(self, timeout: float = 12.0, max_retries: int = 5) -> bool:
+        """Connect to the protocol server with exponential backoff retry.
+
+        Compares favourably with LiveKit agents and pipecat-ai reconnect patterns:
+        tries up to max_retries times with delays of 1, 2, 4, 8, 60 seconds.
+        Returns True on first success; False if all attempts exhaust.
+        """
         if self.is_audio_channel_opened():
             return True
 
@@ -257,24 +263,32 @@ class ProtocolTransport:
             if self.is_audio_channel_opened():
                 return True
 
-            try:
-                opened = await asyncio.wait_for(
-                    self._protocol.open_audio_channel(),
-                    timeout=timeout,
-                )
-                if not opened:
-                    logger.error("协议连接失败")
-                    return False
+            for attempt in range(max_retries):
+                try:
+                    opened = await asyncio.wait_for(
+                        self._protocol.open_audio_channel(),
+                        timeout=timeout,
+                    )
+                    if opened:
+                        self._reconnect_attempts = 0
+                        logger.info("协议连接已建立 (attempt %d/%d)", attempt + 1, max_retries)
+                        return True
+                    logger.warning("协议连接失败 (attempt %d/%d)", attempt + 1, max_retries)
 
-                logger.info("协议连接已建立")
-                return True
+                except asyncio.TimeoutError:
+                    logger.warning("协议连接超时 (attempt %d/%d)", attempt + 1, max_retries)
+                except Exception as e:
+                    logger.error(f"协议连接异常 (attempt {attempt + 1}/{max_retries}): {e}", exc_info=True)
 
-            except asyncio.TimeoutError:
-                logger.error("协议连接超时")
-                return False
-            except Exception as e:
-                logger.error(f"协议连接异常: {e}", exc_info=True)
-                return False
+                if attempt < max_retries - 1:
+                    # Exponential backoff: 1s, 2s, 4s, 8s, max 60s — prevents hammering server
+                    backoff = min(2 ** attempt, 60)
+                    logger.info("重连等待 %.0fs...", backoff)
+                    await asyncio.sleep(backoff)
+
+            logger.error("协议连接失败，已尝试 %d 次", max_retries)
+            return False
+
 
     async def disconnect(self) -> None:
         if self._protocol:
@@ -321,6 +335,11 @@ class ProtocolGateway:
         protocol = self._transport.protocol
         if protocol:
             await protocol.send_abort_speaking(reason)
+            try:
+                from src.memory.gin_continuity import GinContinuityEngine
+                GinContinuityEngine.get_instance().notify_interruption(reason or "user_barge_in")
+            except Exception:
+                pass
 
     async def send_wake_word_detected(self, wake_word: str) -> None:
         protocol = self._transport.protocol

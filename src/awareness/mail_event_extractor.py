@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import dateutil.parser
@@ -72,7 +72,7 @@ class MailEventExtractor:
                     # Relative date handling
                     rel = groups[0].lower()
                     t_str = groups[1]
-                    target_day = now if rel in ("today", "tonight") else now + re.timedelta(days=1)
+                    target_day = now if rel in ("today", "tonight") else now + timedelta(days=1)
                     raw_str = f"{target_day.strftime('%Y-%m-%d')} {t_str}"
                 else:
                     raw_str = groups[0]

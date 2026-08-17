@@ -94,6 +94,10 @@ class ContactMatcher:
         if query_clean.lower() in ("me", "self", "myself"):
             return {"status": "resolved", "target": "me", "phone": "me", "name": "me", "confidence": 1.0}
 
+        # If direct WhatsApp JID (Group or User) passed
+        if "@g.us" in query_clean or "@s.whatsapp.net" in query_clean:
+            return {"status": "resolved", "target": query_clean, "phone": query_clean, "name": query_clean, "confidence": 1.0}
+
         # If direct digits passed
         digits = "".join(c for c in query_clean if c.isdigit())
         if len(digits) >= 10:
