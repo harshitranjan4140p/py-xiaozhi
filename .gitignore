@@ -1,0 +1,19 @@
+.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/.mypy_cache/
+**/bin/
+**/obj/
+artifacts/
+runtime/
+*.user
+*.suo
+*.log
+.vs/
+
+# Keep the user-provided Hermes binaries out of source-control assumptions.
+hermes/
+
+# Upstream source used for protocol compatibility research.
+external/
+

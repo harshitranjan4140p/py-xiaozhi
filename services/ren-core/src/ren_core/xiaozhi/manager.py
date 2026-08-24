@@ -1,0 +1,426 @@
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from ren_core.config import Settings
+from ren_core.events import EventHub
+from ren_core.models import AgentRole, AgentState, JobRecord, TimerRecord
+
+from .activation import ActivationView, XiaoZhiActivationClient
+from .identity import IdentityRecord, IdentityStore
+from .session import ToolProvider, XiaoZhiSession
+
+
+class XiaoZhiManager:
+    def __init__(
+        self, settings: Settings, events: EventHub, tools: ToolProvider
+    ) -> None:
+        self.settings = settings
+        self.events = events
+        self.tools = tools
+        self.store = IdentityStore(settings.identity_dir)
+        self.activation = XiaoZhiActivationClient(settings.xiaozhi, self.store)
+        self.identities: dict[AgentRole, IdentityRecord] = {
+            role: self.store.get_or_create(role) for role in AgentRole
+        }
+        self.states: dict[AgentRole, AgentState] = {
+            role: AgentState.PAIRED if identity.paired else AgentState.UNPAIRED
+            for role, identity in self.identities.items()
+        }
+        self.activation_views: dict[AgentRole, ActivationView | None] = {
+            role: None for role in AgentRole
+        }
+        self.sessions: dict[AgentRole, XiaoZhiSession] = {}
+        self._pairing_tasks: dict[AgentRole, asyncio.Task[None]] = {}
+        self._reconnect_tasks: dict[AgentRole, asyncio.Task[None]] = {}
+        self._desired_connected: dict[AgentRole, bool] = {
+            role: bool(settings.xiaozhi.auto_connect and self.identities[role].paired)
+            for role in AgentRole
+        }
+        self.errors: dict[AgentRole, str] = {role: "" for role in AgentRole}
+        self._stopping = False
+        self._operator_ready: Callable[[], None] | None = None
+        self._operator_disconnected: Callable[[], Awaitable[None]] | None = None
+        self._conversation_observer: (
+            Callable[[AgentRole, dict[str, Any]], Awaitable[None]] | None
+        ) = None
+        self._internal_presence_turn = False
+        self._internal_presence_deadline = 0.0
+        self._audio_clients: dict[AgentRole, set[asyncio.Queue[bytes]]] = {
+            role: set() for role in AgentRole
+        }
+        self._audio_frames_received: dict[AgentRole, int] = {
+            role: 0 for role in AgentRole
+        }
+        self._audio_frames_forwarded: dict[AgentRole, int] = {
+            role: 0 for role in AgentRole
+        }
+        self._audio_frames_dropped: dict[AgentRole, int] = {
+            role: 0 for role in AgentRole
+        }
+
+    async def start(self) -> None:
+        self._stopping = False
+        for role, identity in self.identities.items():
+            if identity.paired:
+                try:
+                    await self.activation.request_configuration(identity)
+                    if self.settings.xiaozhi.auto_connect:
+                        self._desired_connected[role] = True
+                        await self.connect(role)
+                except Exception as exc:
+                    await self._set_state(role, AgentState.ERROR, str(exc))
+
+    async def stop(self) -> None:
+        self._stopping = True
+        self._internal_presence_turn = False
+        self._internal_presence_deadline = 0.0
+        for role in AgentRole:
+            self._desired_connected[role] = False
+        for task in list(self._pairing_tasks.values()):
+            task.cancel()
+        for task in list(self._reconnect_tasks.values()):
+            task.cancel()
+        for session in list(self.sessions.values()):
+            await session.disconnect()
+        self.sessions.clear()
+
+    async def begin_pairing(self, role: AgentRole) -> dict[str, Any]:
+        existing = self._pairing_tasks.get(role)
+        if existing and not existing.done():
+            return self.status(role)
+        await self._set_state(role, AgentState.WAITING_FOR_CODE)
+        identity = self.identities[role]
+        try:
+            view = await self.activation.request_configuration(identity)
+        except Exception as exc:
+            await self._set_state(role, AgentState.ERROR, str(exc))
+            raise
+        self.activation_views[role] = view
+        if view.paired:
+            await self._set_state(role, AgentState.PAIRED)
+        elif view.code:
+            await self._set_state(role, AgentState.PAIRING)
+            task = asyncio.create_task(
+                self._finish_pairing(role, view), name=f"pair-{role.value}"
+            )
+            self._pairing_tasks[role] = task
+        else:
+            await self._set_state(role, AgentState.ERROR, "No activation code returned")
+        return self.status(role)
+
+    async def connect(self, role: AgentRole) -> dict[str, Any]:
+        self._desired_connected[role] = True
+        identity = self.identities[role]
+        if not identity.paired:
+            raise RuntimeError(f"{role.value} is not paired")
+        current = self.sessions.get(role)
+        if current and current.connected:
+            return self.status(role)
+        if current:
+            await current.disconnect()
+            self.sessions.pop(role, None)
+        await self._set_state(role, AgentState.CONNECTING)
+        session = XiaoZhiSession(
+            role,
+            identity,
+            self.tools,
+            self._on_json,
+            self._on_audio,
+        )
+        try:
+            await session.connect()
+        except Exception as exc:
+            await self._set_state(role, AgentState.ERROR, str(exc))
+            raise
+        self.sessions[role] = session
+        await self._set_state(role, AgentState.CONNECTED)
+        return self.status(role)
+
+    async def disconnect(self, role: AgentRole) -> None:
+        self._desired_connected[role] = False
+        session = self.sessions.pop(role, None)
+        if session:
+            await session.disconnect()
+        identity = self.identities[role]
+        await self._set_state(
+            role, AgentState.PAIRED if identity.paired else AgentState.UNPAIRED
+        )
+
+    async def reset(self, role: AgentRole) -> dict[str, Any]:
+        await self.disconnect(role)
+        self.identities[role] = self.store.reset(role)
+        self.activation_views[role] = None
+        await self._set_state(role, AgentState.UNPAIRED)
+        return self.status(role)
+
+    def set_operator_ready_callback(self, callback: Callable[[], None]) -> None:
+        self._operator_ready = callback
+
+    def set_operator_disconnect_callback(
+        self, callback: Callable[[], Awaitable[None]]
+    ) -> None:
+        self._operator_disconnected = callback
+
+    def set_conversation_observer(
+        self, callback: Callable[[AgentRole, dict[str, Any]], Awaitable[None]]
+    ) -> None:
+        self._conversation_observer = callback
+
+    async def dispatch_operator_job(self, job: JobRecord) -> bool:
+        session = self.sessions.get(AgentRole.OPERATOR)
+        if session is None or not session.connected or not session.mcp_initialized:
+            return False
+        # The Operator is a private push-to-talk channel. Manual mode plus an
+        # explicit stop is required to commit the utterance; auto mode can wait
+        # forever for VAD and was the reason jobs were notified but never claimed.
+        await session.start_listening("manual", continuous=False)
+        try:
+            result = await self.events.request_shell(
+                "ren.audio.inject",
+                {
+                    "role": "operator",
+                    "text": (
+                        "Internal Ren task. Do not speak. Call the tool named "
+                        "ren jobs claim now. Execute the claimed job with Ren tools. "
+                        "Finish with ren jobs complete or ren jobs fail."
+                    ),
+                },
+                timeout=45,
+            )
+        finally:
+            if session.connected and session.listening:
+                await session.finish_manual_turn()
+        return bool(result.get("ok"))
+
+    async def notify_job_result(self, job: JobRecord) -> None:
+        await self._notify_presence(
+            "Ren. Background work has finished. Call the Ren jobs latest tool "
+            "and report its exact result or error to the user now."
+        )
+
+    async def notify_timer(self, timer: TimerRecord) -> None:
+        await self._notify_presence(
+            f"SYSTEM TIMER ALERT: The timer named '{timer.label}' has finished. "
+            "Tell the user immediately that the timer is complete."
+        )
+
+    async def _notify_presence(self, text: str) -> bool:
+        session = self.sessions.get(AgentRole.PRESENCE)
+        if session is None or not session.connected or session.speaking:
+            return False
+        resume_mode = session.listening_mode if session.continuous_listening else "auto"
+        self._internal_presence_turn = True
+        self._internal_presence_deadline = asyncio.get_running_loop().time() + 45.0
+        injected = False
+        await session.start_listening("manual", continuous=False)
+        try:
+            result = await self.events.request_shell(
+                "ren.audio.inject",
+                {"role": "presence", "text": text},
+                timeout=45,
+            )
+            injected = bool(result.get("ok"))
+        finally:
+            if session.connected and session.listening:
+                await session.finish_manual_turn(resume_mode=resume_mode)
+            if not injected or not session.connected:
+                self._internal_presence_turn = False
+                self._internal_presence_deadline = 0.0
+        return bool(result.get("ok"))
+
+    async def send_audio(self, role: AgentRole, frame: bytes) -> None:
+        self._audio_frames_received[role] += 1
+        session = self.sessions.get(role)
+        if session is None or not session.connected:
+            raise RuntimeError(f"{role.value} is not connected")
+        if await session.send_audio(frame):
+            self._audio_frames_forwarded[role] += 1
+        else:
+            self._audio_frames_dropped[role] += 1
+
+    async def set_listening(
+        self, role: AgentRole, listening: bool, *, realtime: bool = False
+    ) -> None:
+        session = self.sessions.get(role)
+        if session is None or not session.connected:
+            raise RuntimeError(f"{role.value} is not connected")
+        if listening:
+            await session.start_listening(
+                "realtime"
+                if role is AgentRole.PRESENCE and realtime
+                else "auto"
+                if role is AgentRole.PRESENCE
+                else "manual",
+                continuous=role is AgentRole.PRESENCE,
+            )
+        else:
+            await session.stop_listening()
+
+    async def interrupt(self, role: AgentRole) -> None:
+        session = self.sessions.get(role)
+        if session is None or not session.connected:
+            raise RuntimeError(f"{role.value} is not connected")
+        await session.interrupt_speaking()
+
+    def subscribe_audio(self, role: AgentRole) -> asyncio.Queue[bytes]:
+        queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=100)
+        self._audio_clients[role].add(queue)
+        return queue
+
+    def unsubscribe_audio(self, role: AgentRole, queue: asyncio.Queue[bytes]) -> None:
+        self._audio_clients[role].discard(queue)
+
+    def status(self, role: AgentRole) -> dict[str, Any]:
+        identity = self.identities[role]
+        view = self.activation_views[role]
+        session = self.sessions.get(role)
+        return {
+            "role": role.value,
+            "state": self.states[role].value,
+            "paired": identity.paired,
+            "connected": bool(session and session.connected),
+            "tools_ready": bool(session and session.connected and session.mcp_initialized),
+            "vision_ready": bool(
+                getattr(self.tools, "vision_ready", lambda _: False)(role)
+            ),
+            "listening": bool(session and session.connected and session.listening),
+            "speaking": bool(session and session.connected and session.speaking),
+            "continuous_listening": bool(
+                session and session.connected and session.continuous_listening
+            ),
+            "audio_frames_received": self._audio_frames_received[role],
+            "audio_frames_forwarded": self._audio_frames_forwarded[role],
+            "audio_frames_dropped": self._audio_frames_dropped[role],
+            "stt_messages": session.stt_messages if session else 0,
+            "mcp_tool_calls": session.mcp_tool_calls if session else 0,
+            "last_tool_name": session.last_tool_name if session else "",
+            "desired_connected": self._desired_connected[role],
+            "device_id": identity.device_id,
+            "client_id": identity.client_id,
+            "code": view.code if view and not identity.paired else None,
+            "message": self.errors[role]
+            or ("" if identity.paired else (view.message if view else "")),
+            "authorization_url": self.settings.xiaozhi.authorization_url,
+        }
+
+    async def _finish_pairing(self, role: AgentRole, view: ActivationView) -> None:
+        try:
+            paired = await self.activation.wait_until_paired(
+                self.identities[role], view
+            )
+            if not paired:
+                self.activation_views[role] = None
+            await self._set_state(
+                role,
+                AgentState.PAIRED if paired else AgentState.ERROR,
+                "Pairing timed out" if not paired else "",
+            )
+            if paired and self.settings.xiaozhi.auto_connect:
+                self._desired_connected[role] = True
+                await self.connect(role)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.activation_views[role] = None
+            await self._set_state(role, AgentState.ERROR, str(exc))
+
+    async def _on_json(self, role: AgentRole, message: dict[str, Any]) -> None:
+        observed = dict(message)
+        if (
+            role is AgentRole.PRESENCE
+            and self._internal_presence_turn
+            and asyncio.get_running_loop().time() >= self._internal_presence_deadline
+        ):
+            self._internal_presence_turn = False
+            self._internal_presence_deadline = 0.0
+        if role is AgentRole.PRESENCE and self._internal_presence_turn:
+            observed["_ren_internal"] = True
+        if self._conversation_observer is not None:
+            await self._conversation_observer(role, observed)
+        await self.events.broadcast(
+            {
+                "type": "xiaozhi.event",
+                "payload": {"role": role.value, "event": message},
+            }
+        )
+        message_type = message.get("type")
+        if (
+            role is AgentRole.PRESENCE
+            and self._internal_presence_turn
+            and message_type == "tts"
+            and message.get("state") == "stop"
+        ):
+            self._internal_presence_turn = False
+            self._internal_presence_deadline = 0.0
+        if (
+            role is AgentRole.OPERATOR
+            and message_type == "mcp"
+            and (message.get("payload") or {}).get("method") == "initialize"
+            and self._operator_ready is not None
+        ):
+            self._operator_ready()
+        if message_type == "connection_error":
+            if role is AgentRole.PRESENCE:
+                self._internal_presence_turn = False
+                self._internal_presence_deadline = 0.0
+            await self._set_state(role, AgentState.ERROR, str(message.get("message", "")))
+            if role is AgentRole.OPERATOR and self._operator_disconnected is not None:
+                await self._operator_disconnected()
+            self._schedule_reconnect(role)
+        elif message_type == "connection_closed":
+            if role is AgentRole.PRESENCE:
+                self._internal_presence_turn = False
+                self._internal_presence_deadline = 0.0
+            if role is AgentRole.OPERATOR and self._operator_disconnected is not None:
+                await self._operator_disconnected()
+            if self._desired_connected[role] and not self._stopping:
+                await self._set_state(role, AgentState.ERROR, "Connection lost; retrying")
+                self._schedule_reconnect(role)
+            elif not self._stopping:
+                await self._set_state(role, AgentState.PAIRED)
+
+    async def _on_audio(self, role: AgentRole, frame: bytes) -> None:
+        for queue in list(self._audio_clients[role]):
+            if queue.full():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            queue.put_nowait(frame)
+
+    async def _set_state(
+        self, role: AgentRole, state: AgentState, error: str = ""
+    ) -> None:
+        self.states[role] = state
+        self.errors[role] = error
+        await self.events.broadcast(
+            {
+                "type": "xiaozhi.state",
+                "payload": {"role": role.value, "state": state.value, "error": error},
+            }
+        )
+
+    def _schedule_reconnect(self, role: AgentRole) -> None:
+        if self._stopping or not self._desired_connected[role]:
+            return
+        existing = self._reconnect_tasks.get(role)
+        if existing and not existing.done():
+            return
+        self._reconnect_tasks[role] = asyncio.create_task(
+            self._reconnect(role), name=f"reconnect-{role.value}"
+        )
+
+    async def _reconnect(self, role: AgentRole) -> None:
+        delay = 1.0
+        while not self._stopping and self._desired_connected[role]:
+            await asyncio.sleep(delay)
+            try:
+                await self.connect(role)
+                if self.status(role)["connected"]:
+                    return
+            except Exception as exc:
+                await self._set_state(role, AgentState.ERROR, f"Reconnect failed: {exc}")
+            delay = min(delay * 2, float(self.settings.xiaozhi.reconnect_max_seconds))

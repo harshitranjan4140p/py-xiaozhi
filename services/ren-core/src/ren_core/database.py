@@ -1,0 +1,360 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator, Sequence
+
+
+class Database:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._write_lock = asyncio.Lock()
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        connection = sqlite3.connect(self.path, timeout=10)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA journal_mode = WAL")
+        try:
+            yield connection
+            connection.commit()
+        finally:
+            connection.close()
+
+    async def initialize(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(self._initialize_sync)
+
+    def _initialize_sync(self) -> None:
+        with self.connect() as db:
+            db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY,
+                    goal TEXT NOT NULL,
+                    constraints_json TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    priority INTEGER NOT NULL,
+                    state TEXT NOT NULL,
+                    progress TEXT NOT NULL DEFAULT '',
+                    context_json TEXT NOT NULL DEFAULT '{}',
+                    result_json TEXT,
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS job_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                    event_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS approvals (
+                    id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                    tool_name TEXT NOT NULL,
+                    arguments_json TEXT NOT NULL,
+                    permission_class TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    target_process TEXT,
+                    target_window TEXT,
+                    state TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    decided_at TEXT,
+                    decided_by TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS timers (
+                    id TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    due_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    fired_at TEXT,
+                    cancelled_at TEXT
+                );
+
+                CREATE INDEX IF NOT EXISTS timers_active_due
+                ON timers(state, due_at);
+
+                CREATE TABLE IF NOT EXISTS memories (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    confidence REAL NOT NULL,
+                    sensitivity INTEGER NOT NULL,
+                    tags_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    confirmed INTEGER NOT NULL,
+                    expires_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+                    memory_id UNINDEXED,
+                    title,
+                    content,
+                    tags,
+                    tokenize='unicode61'
+                );
+
+                CREATE TABLE IF NOT EXISTS audit_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    actor TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    subject TEXT,
+                    detail_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS memory_sessions (
+                    id TEXT PRIMARY KEY,
+                    started_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    closed_at TEXT,
+                    summary TEXT,
+                    metadata_json TEXT NOT NULL DEFAULT '{}'
+                );
+
+                CREATE TABLE IF NOT EXISTS memory_revisions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    memory_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    snapshot_json TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            added_tier = self._ensure_column(
+                db, "memories", "tier", "TEXT NOT NULL DEFAULT 'long'"
+            )
+            self._ensure_column(db, "memories", "session_id", "TEXT")
+            self._ensure_column(
+                db, "memories", "importance", "REAL NOT NULL DEFAULT 0.5"
+            )
+            self._ensure_column(
+                db, "memories", "access_count", "INTEGER NOT NULL DEFAULT 0"
+            )
+            self._ensure_column(db, "memories", "last_accessed_at", "TEXT")
+            self._ensure_column(db, "memories", "last_confirmed_at", "TEXT")
+            self._ensure_column(
+                db, "memories", "protected", "INTEGER NOT NULL DEFAULT 0"
+            )
+            self._ensure_column(db, "memories", "supersedes_id", "TEXT")
+            self._ensure_column(
+                db, "memories", "metadata_json", "TEXT NOT NULL DEFAULT '{}'"
+            )
+            if added_tier:
+                # Existing data was Ren's durable store. Preserve that intent while
+                # classifying event-like records as medium-horizon episodes.
+                db.execute(
+                    """
+                    UPDATE memories
+                    SET tier = CASE
+                        WHEN kind IN ('episodic', 'operational') THEN 'medium'
+                        ELSE 'long'
+                    END
+                    """
+                )
+            db.executescript(
+                """
+                CREATE INDEX IF NOT EXISTS memories_active_tier_updated
+                ON memories(status, tier, updated_at DESC);
+
+                CREATE INDEX IF NOT EXISTS memories_session_updated
+                ON memories(session_id, status, updated_at DESC);
+
+                CREATE INDEX IF NOT EXISTS memories_expiry
+                ON memories(status, expires_at);
+
+                CREATE INDEX IF NOT EXISTS memory_sessions_updated
+                ON memory_sessions(updated_at DESC);
+
+                CREATE INDEX IF NOT EXISTS memory_revisions_memory
+                ON memory_revisions(memory_id, id DESC);
+                """
+            )
+            # Confirmed long-term memories are protected from autonomous expiry or
+            # consolidation. They remain explicitly editable/forgettable by users.
+            db.execute(
+                """
+                UPDATE memories
+                SET protected = 1, expires_at = NULL
+                WHERE tier = 'long' AND confirmed = 1
+                """
+            )
+            db.execute(
+                """
+                UPDATE memories
+                SET last_confirmed_at = updated_at
+                WHERE confirmed = 1 AND last_confirmed_at IS NULL
+                """
+            )
+            # Seed one immutable baseline for pre-v2 rows. Re-running startup is
+            # idempotent, and subsequent changes append their own snapshots.
+            legacy_rows = db.execute(
+                """
+                SELECT m.* FROM memories m
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM memory_revisions r WHERE r.memory_id = m.id
+                )
+                """
+            ).fetchall()
+            for row in legacy_rows:
+                raw = dict(row)
+                try:
+                    tags = json.loads(raw.get("tags_json") or "[]")
+                except (TypeError, ValueError):
+                    tags = []
+                try:
+                    metadata = json.loads(raw.get("metadata_json") or "{}")
+                except (TypeError, ValueError):
+                    metadata = {}
+                snapshot = {
+                    "id": raw["id"],
+                    "kind": raw["kind"],
+                    "title": raw["title"],
+                    "content": raw["content"],
+                    "source": raw["source"],
+                    "confidence": raw["confidence"],
+                    "sensitivity": raw["sensitivity"],
+                    "tags": tags,
+                    "status": raw["status"],
+                    "confirmed": bool(raw["confirmed"]),
+                    "expires_at": raw.get("expires_at"),
+                    "tier": raw.get("tier") or "long",
+                    "session_id": raw.get("session_id"),
+                    "importance": raw.get("importance", 0.5),
+                    "metadata": metadata,
+                    "access_count": raw.get("access_count", 0),
+                    "last_accessed_at": raw.get("last_accessed_at"),
+                    "last_confirmed_at": raw.get("last_confirmed_at"),
+                    "protected": bool(raw.get("protected", 0)),
+                    "supersedes_id": raw.get("supersedes_id"),
+                    "created_at": raw["created_at"],
+                    "updated_at": raw["updated_at"],
+                }
+                db.execute(
+                    """
+                    INSERT INTO memory_revisions(
+                        memory_id, action, snapshot_json, actor, created_at
+                    ) VALUES (?, 'migration-baseline', ?, 'schema-migration', ?)
+                    """,
+                    (
+                        raw["id"],
+                        json.dumps(snapshot, ensure_ascii=False, default=str),
+                        raw["updated_at"],
+                    ),
+                )
+            # Repair the derived search index on every startup. The authoritative
+            # rows remain in `memories`, so an interrupted write cannot cause recall
+            # to silently lose otherwise valid records.
+            db.execute("DELETE FROM memories_fts")
+            db.execute(
+                """
+                INSERT INTO memories_fts(memory_id, title, content, tags)
+                SELECT id, title, content, replace(replace(tags_json, '[', ''), ']', '')
+                FROM memories
+                WHERE status = 'active'
+                """
+            )
+            db.execute(
+                "UPDATE jobs SET state = 'queued', progress = 'Recovered after restart' "
+                "WHERE state IN ('running', 'verifying')"
+            )
+
+    @staticmethod
+    def _ensure_column(
+        db: sqlite3.Connection, table: str, column: str, declaration: str
+    ) -> bool:
+        columns = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+        if column in columns:
+            return False
+        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+        return True
+
+    async def execute(
+        self, sql: str, parameters: Sequence[Any] = ()
+    ) -> int:
+        async with self._write_lock:
+            return await asyncio.to_thread(self._execute_sync, sql, parameters)
+
+    async def transaction(
+        self, statements: Sequence[tuple[str, Sequence[Any]]]
+    ) -> list[int]:
+        """Execute a parameterized write batch atomically under the write lock."""
+
+        async with self._write_lock:
+            return await asyncio.to_thread(self._transaction_sync, statements)
+
+    def _transaction_sync(
+        self, statements: Sequence[tuple[str, Sequence[Any]]]
+    ) -> list[int]:
+        with self.connect() as db:
+            return [db.execute(sql, parameters).rowcount for sql, parameters in statements]
+
+    def _execute_sync(self, sql: str, parameters: Sequence[Any]) -> int:
+        with self.connect() as db:
+            cursor = db.execute(sql, parameters)
+            return cursor.rowcount
+
+    async def executescript(self, sql: str) -> None:
+        async with self._write_lock:
+            await asyncio.to_thread(self._executescript_sync, sql)
+
+    def _executescript_sync(self, sql: str) -> None:
+        with self.connect() as db:
+            db.executescript(sql)
+
+    async def fetch_one(
+        self, sql: str, parameters: Sequence[Any] = ()
+    ) -> dict[str, Any] | None:
+        return await asyncio.to_thread(self._fetch_one_sync, sql, parameters)
+
+    def _fetch_one_sync(
+        self, sql: str, parameters: Sequence[Any]
+    ) -> dict[str, Any] | None:
+        with self.connect() as db:
+            row = db.execute(sql, parameters).fetchone()
+            return dict(row) if row else None
+
+    async def fetch_all(
+        self, sql: str, parameters: Sequence[Any] = ()
+    ) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._fetch_all_sync, sql, parameters)
+
+    def _fetch_all_sync(
+        self, sql: str, parameters: Sequence[Any]
+    ) -> list[dict[str, Any]]:
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(sql, parameters).fetchall()]
+
+    async def audit(
+        self, actor: str, action: str, subject: str | None, detail: dict[str, Any]
+    ) -> None:
+        from datetime import UTC, datetime
+
+        await self.execute(
+            "INSERT INTO audit_log(actor, action, subject, detail_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                actor,
+                action,
+                subject,
+                json.dumps(detail, ensure_ascii=False, default=str),
+                datetime.now(UTC).isoformat(),
+            ),
+        )

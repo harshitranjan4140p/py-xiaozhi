@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ren-core"
+version = "0.1.0"
+description = "Local director, memory, policy, and dual XiaoZhi bridge for Ren"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+  "beautifulsoup4>=4.13,<5",
+  "fastapi>=0.116,<1",
+  "google-adk>=2.0,<3",
+  "httpx>=0.28,<1",
+  "pydantic>=2.11,<3",
+  "playwright>=1.52,<2",
+  "scrapling[fetchers]>=0.4.8,<0.5",
+  "uvicorn[standard]>=0.35,<1",
+  "websockets>=15,<17",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.4,<10",
+  "pytest-asyncio>=1.1,<2",
+]
+
+[project.scripts]
+ren-core = "ren_core.main:run"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ren_core"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

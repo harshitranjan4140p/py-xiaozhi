@@ -1,0 +1,52 @@
+[app]
+name = "Ren"
+language = "en-IN"
+region = "IN"
+timezone = "Asia/Kolkata"
+currency = "INR"
+api_host = "127.0.0.1"
+api_port = 8765
+screen_mode = "context"
+
+[xiaozhi]
+ota_url = "https://api.tenclass.net/xiaozhi/ota/"
+authorization_url = "https://xiaozhi.me/console/agents"
+activation_version = "v2"
+protocol = "websocket"
+auto_connect = true
+reconnect_max_seconds = 30
+presence_enabled = true
+operator_enabled = true
+
+[presence]
+display_name = "Ren"
+auto_reconnect = true
+owns_microphone = true
+owns_speaker = true
+
+[operator]
+display_name = "Ren Operator"
+auto_reconnect = true
+owns_microphone = false
+owns_speaker = false
+silent = true
+
+[memory]
+backend = "sqlite_fts5"
+confirm_sensitive = true
+store_screenshots = false
+default_ttl_days = 0
+
+[permissions]
+full_control = true
+allow_read = true
+allow_visual = true
+confirm_reversible = false
+confirm_external = false
+sensitive_processes = []
+
+[overlay]
+enabled = true
+click_through = true
+exclude_from_capture = true
+default_ttl_seconds = 8

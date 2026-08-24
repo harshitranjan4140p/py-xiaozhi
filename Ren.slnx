@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/Ren.Shell/Ren.Shell.csproj" />
+  <Project Path="tests/Ren.Shell.Tests/Ren.Shell.Tests.csproj" />
+</Solution>
+

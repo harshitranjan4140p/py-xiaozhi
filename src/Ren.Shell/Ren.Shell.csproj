@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Ren.Shell</AssemblyName>
+    <RootNamespace>Ren.Shell</RootNamespace>
+    <ApplicationIcon />
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Concentus" Version="2.2.2" />
+    <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="System.Speech" Version="10.0.11" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\ren-anime-spritesheet.png" />
+    <Resource Include="Assets\Avatar\*.png" />
+    <Content Include="..\..\external\py-xiaozhi\libs\webrtc_apm\windows\x64\libwebrtc_apm.dll"
+             Link="libwebrtc_apm.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\external\py-xiaozhi\LICENSE"
+             Link="licenses\py-xiaozhi-MIT.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\config\personas\presence.md" Link="personas\presence.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\config\personas\operator.md" Link="personas\operator.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
