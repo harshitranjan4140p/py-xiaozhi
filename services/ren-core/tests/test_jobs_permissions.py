@@ -8,7 +8,15 @@ from ren_core.config import PermissionSettings
 from ren_core.database import Database
 from ren_core.events import EventHub
 from ren_core.jobs import JobDirector
-from ren_core.models import AgentRole, ApprovalRequest, JobCreate, JobState, PermissionClass
+from ren_core.models import (
+    AgentRole,
+    ApprovalRequest,
+    JobCreate,
+    JobState,
+    MemoryCreate,
+    MemoryKind,
+    PermissionClass,
+)
 from ren_core.permissions import PermissionEngine
 from ren_core.memory import MemoryStore
 from ren_core.tools import RenToolRouter
@@ -235,8 +243,19 @@ async def test_role_tool_layers(tmp_path: Path) -> None:
     presence = {tool["name"] for tool in presence_tools}
     operator = {tool["name"] for tool in await router.list_tools(AgentRole.OPERATOR)}
     assert "ren.avatar.point" in presence
+    assert "ren.avatar.act" in presence
+    assert "ren.avatar.act" in operator
     assert {"ren.timer.set", "ren.timer.list", "ren.timer.cancel"} <= presence
     assert "ren.jobs.latest" in presence
+    assert {
+        "ren.context.query",
+        "ren.preferences.status",
+        "ren.memory.history",
+        "ren.memory.restore",
+        "ren.memory.feedback",
+        "ren.memory.profile",
+        "ren.memory.timeline",
+    } <= presence
     assert "ren.browser.click" not in presence
     assert {
         "ren.browser.click",
@@ -252,10 +271,66 @@ async def test_role_tool_layers(tmp_path: Path) -> None:
     schemas = {tool["name"]: tool for tool in presence_tools}
     assert schemas["ren.screen.analyze"]["inputSchema"]["properties"]["display"]["default"] == "virtual"
     assert schemas["ren.avatar.point"]["inputSchema"]["properties"]["highlight"]["default"] is True
+    assert schemas["ren.avatar.act"]["inputSchema"]["properties"]["action"]["enum"] == [
+        "idle",
+        "wave",
+        "think",
+        "nod",
+        "celebrate",
+        "explain",
+        "surprised",
+        "shy",
+        "frustrated",
+        "confused",
+        "happy",
+        "hide",
+        "return",
+    ]
+    assert "circle" in schemas["ren.overlay.show"]["inputSchema"]["properties"]["shape"]["enum"]
+    assert schemas["ren.avatar.point"]["inputSchema"]["properties"]["shape"]["default"] == "rectangle"
     assert "website name" in schemas.get(
         "ren.browser.navigate",
         {"description": ""},
     )["description"] or "ren.browser.navigate" not in schemas
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_context_provider_combines_memory_and_durable_work(tmp_path: Path) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    events = EventHub()
+    director = JobDirector(database, events)
+    memory = MemoryStore(database)
+    await memory.remember(
+        MemoryCreate(
+            kind=MemoryKind.SEMANTIC,
+            title="Aurora stack",
+            content="Aurora uses a local SQLite memory ledger.",
+            confirmed=True,
+        ),
+        actor="test",
+        memory_key="projects.aurora.stack",
+    )
+    job = await director.create(JobCreate(goal="Continue the Aurora memory upgrade"))
+    router = RenToolRouter(
+        director,
+        memory,
+        TimerService(database, events),
+        events,
+        PermissionEngine(PermissionSettings(full_control=True)),
+        tmp_path / "browser-profile",
+    )
+
+    response = await router.call_tool(
+        AgentRole.PRESENCE,
+        "ren.context.query",
+        {"query": "Aurora memory", "source": "auto", "limit": 6},
+    )
+    payload = json.loads(response["content"][0]["text"])
+    assert payload["provider_model"] == "bounded-local-context-v1"
+    assert payload["providers"]["memory"]["memories"][0]["memory_key"] == "projects.aurora.stack"
+    assert payload["providers"]["work"]["items"][0]["id"] == job.id
     await router.close()
 
 
@@ -381,6 +456,7 @@ async def test_full_control_exposes_control_tools_to_both_roles(tmp_path: Path) 
         assert {"ren.apps.open", "ren.input.click", "ren.input.type", "ren.browser.click"} <= tools
         assert {
             "ren.tools.catalog",
+            "ren.preferences.status",
             "ren.time.now",
             "ren.memory.statistics",
             "ren.workspace.write",

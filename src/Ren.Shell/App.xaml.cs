@@ -60,6 +60,12 @@ public partial class App : System.Windows.Application
                 await _core.WaitUntilHealthyAsync(TimeSpan.FromSeconds(25));
             }
 
+            // A separately started Core can outlive its previous Shell. Its
+            // HTTP endpoint remains healthy after graceful shutdown, while its
+            // XiaoZhi sessions, microphone routing, jobs, and timers are paused.
+            // Always reactivate that runtime before trusting the health check.
+            await _core.EnsureRuntimeActiveAsync();
+
             _main = new MainWindow(_core, _overlay);
             tools.AttachCompanion(_main);
             _tray = new TrayController(_main, _overlay, _core, ShutdownCleanly);
@@ -204,7 +210,9 @@ public partial class App : System.Windows.Application
         {
             if (WaitHandle.WaitAny(handles) != 0)
                 return;
-            Dispatcher.Invoke(() => _main?.ShowControlPanel());
+            // Double-clicking start.bat while Ren is already running is a safe
+            // recovery path for a portrait that was hidden from the tray/tool.
+            Dispatcher.Invoke(() => _main?.RevealCompanion());
         }
     }
 

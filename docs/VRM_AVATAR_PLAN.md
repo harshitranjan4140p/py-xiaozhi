@@ -1,11 +1,18 @@
-# Archived Ren full-body 3D experiment
+# Ren avatar renderer decision
 
 ## Status
 
-This experiment is retained for possible future use, but it is disabled and no
-longer packaged or started by Ren. The production companion uses the approved
-half-body 2D rig in `src/Ren.Shell/Assets/Avatar` because it has the stronger
-visual match and substantially lower runtime cost.
+Ren currently ships the approved fixed half-body 2D portrait because it has the
+strongest identity match and the lowest runtime cost. The face and torso are one
+seamless base; only outer hair is spring-deformed. Gaze, blink, speech, brow,
+cheek, and emotion overlays run locally. Locomotion and ragdoll behavior were
+removed by design.
+
+The 3D renderer is an archived optional foundation for a future locomotion mode:
+side/back turns, planted feet, reusable humanoid clips, and continuous full-body
+motion. It remains disabled because the prototype VRM does not meet the visual
+quality of the approved Ren artwork. Do not enable it merely to gain motion;
+replace and approve the model first.
 
 The editable and exported deliverables are:
 
@@ -32,23 +39,34 @@ The editable and exported deliverables are:
 - MToon VRM materials. The Godot glTF runtime applies an equivalent fixed toon
   palette because a plain glTF importer does not interpret VRM MToon graphs.
 
-## Desktop integration
+## Desktop integration target
 
 `src/Ren.Avatar3D` is a deliberately small Godot compatibility-renderer window.
 It is transparent, borderless, always on top, no-focus, and click-through away
 from the character silhouette. It owns only the visual avatar. Ren Shell still
 owns voice, policy, tools, overlays, the control center, and lifecycle.
 
-Ren Shell sends local-only UDP commands for position, movement duration, look
-target, animation, speaking state, speech level, speech bubble text, visibility,
-and shutdown. The avatar returns drag position and double-click events. It also
-checks that its parent Ren Shell process is alive and exits automatically if the
-Shell stops. If the renderer cannot start, the existing six-frame 2D avatar is
-shown automatically.
+The compatibility renderer already accepts local-only UDP commands for position,
+movement duration, look target, animation, speaking state, speech level, speech
+bubble text, visibility, and shutdown. Before production activation, Ren Shell
+still needs a renderer feature flag and lifecycle bridge. The 2D avatar must
+remain the automatic fallback if the renderer or model cannot start.
 
 The renderer is capped at 30 FPS and uses Godot's OpenGL compatibility path,
 unshaded toon materials, a 480x640 character-sized window, no shadows, and no
 general-purpose cloth solver. No local AI model runs for the avatar.
+
+## Production activation gates
+
+- An approved VRM matches the canonical face, skin tone, proportions, hair, and
+  outfit from `assets/2d/reference/ren-final-canonical.png`.
+- Front, profile, and three-quarter review renders pass before integration.
+- Idle, talk, walk, turn, jump, land, point, wave, grabbed, and emotional clips
+  blend without foot sliding or joint pops.
+- Hair and outfit spring bones stay stable at 30 FPS on the target PC.
+- The transparent Windows overlay passes two-monitor movement, screen capture,
+  click-through, focus, hide/return, and crash-fallback tests.
+- The shipped default remains 2D until the 3D model clears every gate above.
 
 ## Rebuild and validation
 

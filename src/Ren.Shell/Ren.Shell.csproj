@@ -18,8 +18,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Resource Include="Assets\ren-anime-spritesheet.png" />
-    <Resource Include="Assets\Avatar\*.png" />
+    <Resource Include="Assets\AvatarHalfBody\Mouth\base-mouthless.png" />
+    <Resource Include="Assets\AvatarHalfBody\Mouth\mouth-neutral.png" />
+    <Resource Include="Assets\AvatarHalfBody\rig-manifest.json" />
     <Content Include="..\..\external\py-xiaozhi\libs\webrtc_apm\windows\x64\libwebrtc_apm.dll"
              Link="libwebrtc_apm.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\external\py-xiaozhi\LICENSE"

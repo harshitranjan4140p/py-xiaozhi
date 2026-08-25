@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Drawing;
 using Ren.Shell.Audio;
 using Ren.Shell.Core;
 using Ren.Shell.Tools;
@@ -67,5 +68,227 @@ public sealed class ContractTests
         using var processes = JsonDocument.Parse(JsonSerializer.Serialize(service.Processes("", 5, "memory")));
         Assert.True(processes.RootElement.GetProperty("ok").GetBoolean());
         Assert.InRange(processes.RootElement.GetProperty("processes").GetArrayLength(), 1, 5);
+    }
+
+    [Fact]
+    public void AvatarRig_IsSeamSafeFixedHalfBodyAndTextureBounded()
+    {
+        var root = FindRepositoryRoot();
+        var avatar = Path.Combine(root, "src", "Ren.Shell", "Assets", "AvatarHalfBody");
+        var rig = Path.Combine(avatar, "Mouth");
+        using var manifest = JsonDocument.Parse(File.ReadAllText(
+            Path.Combine(avatar, "rig-manifest.json")));
+        var document = manifest.RootElement;
+        Assert.Equal("native-wpf-connected-deformation-mesh", document.GetProperty("renderer").GetString());
+        Assert.Equal("ren-halfbody-master.png", document.GetProperty("source").GetString());
+        Assert.Equal(2, document.GetProperty("parts").EnumerateObject().Count());
+        Assert.False(document.GetProperty("runtime_guarantees")
+            .GetProperty("moving_portrait_cutouts").GetBoolean());
+        Assert.True(document.GetProperty("runtime_guarantees")
+            .GetProperty("connected_portrait_mesh").GetBoolean());
+        Assert.True(document.GetProperty("runtime_guarantees")
+            .GetProperty("cursor_eye_uv_warp").GetBoolean());
+        Assert.True(document.GetProperty("runtime_guarantees")
+            .GetProperty("frame_synchronized_motion").GetBoolean());
+        Assert.True(document.GetProperty("runtime_guarantees")
+            .GetProperty("procedural_blinking").GetBoolean());
+        Assert.True(document.GetProperty("runtime_guarantees")
+            .GetProperty("expression_brow_deformation").GetBoolean());
+        Assert.True(document.GetProperty("runtime_guarantees")
+            .GetProperty("left_to_right_wind_field").GetBoolean());
+        Assert.False(document.GetProperty("runtime_guarantees")
+            .GetProperty("alternate_mouth_artwork").GetBoolean());
+        Assert.True(document.GetProperty("runtime_guarantees")
+            .GetProperty("continuous_pcm_deformation").GetBoolean());
+
+        long decodedPixels = 0;
+        foreach (var part in document.GetProperty("parts").EnumerateObject())
+        {
+            var value = part.Value;
+            using var bitmap = new Bitmap(Path.Combine(rig, value.GetProperty("file").GetString()!));
+            Assert.Equal(value.GetProperty("width").GetInt32(), bitmap.Width);
+            Assert.Equal(value.GetProperty("height").GetInt32(), bitmap.Height);
+            decodedPixels += (long)bitmap.Width * bitmap.Height;
+        }
+
+        Assert.True(decodedPixels < 3_000_000,
+            $"Avatar texture budget regressed to {decodedPixels:N0} decoded pixels");
+
+        using var baseImage = new Bitmap(Path.Combine(rig, "base-mouthless.png"));
+        Assert.True(Enumerable.Range(0, baseImage.Width)
+            .Any(x => baseImage.GetPixel(x, baseImage.Height - 1).A > 0),
+            "The half-body art must touch the bottom edge without a transparent taskbar gap");
+
+        var xaml = File.ReadAllText(Path.Combine(root, "src", "Ren.Shell", "MainWindow.xaml"));
+        Assert.Contains("HalfBodyStage", xaml);
+        Assert.Contains("MouthUpperImage", xaml);
+        Assert.Contains("MouthLowerImage", xaml);
+        Assert.Contains("MouthCavity", xaml);
+        Assert.Contains("PortraitViewport", xaml);
+        Assert.DoesNotContain("MouthAhImage", xaml);
+        Assert.DoesNotContain("HairLeftLayer", xaml);
+        Assert.DoesNotContain("IrisViewerLeftImage", xaml);
+        Assert.DoesNotContain("FullBodyStage", xaml);
+        Assert.DoesNotContain("LeftLegRotate", xaml);
+    }
+
+    [Fact]
+    public void AvatarInteraction_IsSeamlessContinuouslyDeformedAndTrayControlled()
+    {
+        var root = FindRepositoryRoot();
+        var xaml = File.ReadAllText(Path.Combine(root, "src", "Ren.Shell", "MainWindow.xaml"));
+        var code = File.ReadAllText(Path.Combine(root, "src", "Ren.Shell", "MainWindow.xaml.cs"));
+        var mesh = File.ReadAllText(Path.Combine(
+            root, "src", "Ren.Shell", "Avatar", "PortraitMeshRenderer.cs"));
+        var audio = File.ReadAllText(Path.Combine(
+            root, "src", "Ren.Shell", "Audio", "AudioBridge.cs"));
+        var native = File.ReadAllText(Path.Combine(
+            root, "src", "Ren.Shell", "Interop", "NativeMethods.cs"));
+        var tray = File.ReadAllText(Path.Combine(root, "src", "Ren.Shell", "TrayController.cs"));
+
+        Assert.Contains("MouthShapeScale", xaml);
+        Assert.Contains("MouthUpperShift", xaml);
+        Assert.Contains("MouthLowerShift", xaml);
+        Assert.Contains("MouthTongue", xaml);
+        Assert.Contains("MouthTeeth", xaml);
+        Assert.DoesNotContain("MouthClosedImage", xaml);
+        Assert.DoesNotContain("MouthOoImage", xaml);
+        Assert.DoesNotContain("HairPointerDown", xaml);
+        Assert.DoesNotContain("ReactionGlyph", xaml);
+        Assert.Contains("PositionBottomRight", code);
+        Assert.Contains("PlaybackVisemeChanged", code);
+        Assert.Contains("MouthDeformation", code);
+        Assert.DoesNotContain("SetMouthOpacity", code);
+        Assert.Contains("FinishPresenceSpeechAsync", code);
+        Assert.Contains("BufferedPlaybackDuration", code);
+        Assert.Contains("CompositionTarget.Rendering", code);
+        Assert.Contains("HoldGazeAtDesktopPoint", code);
+        Assert.Contains("UpdateBlink", code);
+        Assert.Contains("BufferedPlaybackDuration", audio);
+        Assert.Contains("MeshGeometry3D", mesh);
+        Assert.Contains("TextureCoordinates", mesh);
+        Assert.Contains("SpringChannel", mesh);
+        Assert.Contains("_ponytail", mesh);
+        Assert.Contains("browLift", mesh);
+        Assert.Contains("leftEye", mesh);
+        Assert.Contains("rightEye", mesh);
+        Assert.Contains("private static double Damp", code);
+        Assert.DoesNotContain("private static void StepHair", code);
+        Assert.DoesNotContain("ReactionGlyph", code);
+        Assert.DoesNotContain("AnimateWindowAsync", code);
+        Assert.DoesNotContain("FallToGroundAsync", code);
+        Assert.DoesNotContain("AutonomousReposition", code);
+        Assert.Contains("type.GetString() == \"llm\"", code);
+        Assert.Contains("VisibilityHotkeyId", native);
+        Assert.Contains("VkF10", native);
+        Assert.DoesNotContain("e.ClickCount == 2", code);
+        Assert.Contains("Settings and connections", tray);
+        Assert.Contains("Hide Ren", tray);
+        Assert.DoesNotContain("main.TogglePanel", tray);
+    }
+
+    [Fact]
+    public void PlaybackVisemeAnalyzer_IsQuietAtSilenceAndStableForSpeech()
+    {
+        var analyzer = new PlaybackVisemeAnalyzer();
+        var silence = new short[320];
+        Assert.Equal(MouthViseme.Neutral, analyzer.Analyze(silence, 24000).Viseme);
+
+        var voiced = Enumerable.Range(0, 320)
+            .Select(index => (short)(Math.Sin(index * 2 * Math.PI * 250 / 24000) * 12000))
+            .ToArray();
+        analyzer.Analyze(voiced, 24000);
+        var stable = analyzer.Analyze(voiced, 24000);
+        Assert.NotEqual(MouthViseme.Neutral, stable.Viseme);
+        Assert.True(stable.Intensity > 0.1);
+        Assert.True(stable.Openness > 0);
+        Assert.InRange(stable.Width, 0.68, 1.13);
+        Assert.InRange(stable.Pucker, 0, 0.83);
+
+        var normalTtsLevel = Enumerable.Range(0, 320)
+            .Select(index => (short)(Math.Sin(index * 2 * Math.PI * 220 / 24000) * 1200))
+            .ToArray();
+        analyzer.Reset();
+        analyzer.Analyze(normalTtsLevel, 24000);
+        var audible = analyzer.Analyze(normalTtsLevel, 24000);
+        Assert.NotEqual(MouthViseme.Neutral, audible.Viseme);
+        Assert.NotEqual(MouthViseme.Closed, audible.Viseme);
+        Assert.True(audible.Intensity > 0.2);
+        Assert.Equal(MouthViseme.Neutral, analyzer.Reset().Viseme);
+    }
+
+    [Fact]
+    public void PlaybackVisemeAnalyzer_CoarticulatesAndReleasesSmoothly()
+    {
+        var analyzer = new PlaybackVisemeAnalyzer();
+        var voiced = Enumerable.Range(0, 480)
+            .Select(index => (short)(
+                (Math.Sin(index * 2 * Math.PI * 260 / 24000) * 8500)
+                + (Math.Sin(index * 2 * Math.PI * 1200 / 24000) * 2600)))
+            .ToArray();
+        analyzer.Analyze(voiced, 24000);
+        var open = analyzer.Analyze(voiced, 24000);
+        Assert.True(open.Openness > 0.08);
+
+        var silence = new short[480];
+        var firstRelease = analyzer.Analyze(silence, 24000);
+        Assert.Equal(MouthViseme.Neutral, firstRelease.Viseme);
+        Assert.True(firstRelease.Openness > 0);
+        var settled = firstRelease;
+        for (var index = 0; index < 12; index++)
+            settled = analyzer.Analyze(silence, 24000);
+        Assert.True(settled.Openness < firstRelease.Openness);
+        Assert.True(Math.Abs(settled.Width - 1) < Math.Abs(firstRelease.Width - 1));
+    }
+
+    [Fact]
+    public void PlaybackTap_AnalyzesTheBytesReadByWaveOut()
+    {
+        var format = new NAudio.Wave.WaveFormat(16000, 16, 1);
+        var source = new NAudio.Wave.BufferedWaveProvider(format)
+        {
+            ReadFully = false,
+        };
+        short[]? observed = null;
+        var tap = new PlaybackTapWaveProvider(source, samples => observed = samples);
+        var input = Enumerable.Range(0, 640)
+            .Select(index => (short)(Math.Sin(index * 2 * Math.PI * 240 / 16000) * 9000))
+            .ToArray();
+        var bytes = new byte[input.Length * 2];
+        Buffer.BlockCopy(input, 0, bytes, 0, bytes.Length);
+        source.AddSamples(bytes, 0, bytes.Length);
+
+        var rendered = new byte[bytes.Length];
+        Assert.Equal(bytes.Length, tap.Read(rendered, 0, rendered.Length));
+        Assert.Equal(input, observed);
+        Assert.Equal(bytes, rendered);
+    }
+
+    [Fact]
+    public void AnnotationOverlay_SupportsCirclesAcrossTheRecordedVirtualDesktop()
+    {
+        var root = FindRepositoryRoot();
+        var overlay = File.ReadAllText(Path.Combine(
+            root, "src", "Ren.Shell", "Overlay", "OverlayWindow.xaml.cs"));
+        var tools = File.ReadAllText(Path.Combine(
+            root, "services", "ren-core", "src", "ren_core", "tools.py"));
+
+        Assert.Contains("case \"circle\"", overlay);
+        Assert.Contains("new Ellipse", overlay);
+        Assert.Contains("SystemParameters.VirtualScreenLeft", overlay);
+        Assert.Contains("NativeMethods.WdaNone", overlay);
+        Assert.Contains("[\"rectangle\", \"circle\", \"arrow\"", tools);
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory);
+             directory is not null;
+             directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "Ren.slnx")))
+                return directory.FullName;
+        }
+        throw new DirectoryNotFoundException("Could not locate Ren.slnx");
     }
 }

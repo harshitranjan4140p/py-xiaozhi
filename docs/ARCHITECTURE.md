@@ -5,10 +5,21 @@
 ### Ren Shell
 
 The native Windows process owns all pixels and direct OS interaction. It renders
-the transparent six-state rest companion as clipped eye and hair layers, reveals
-a full-body action form during jobs/movement/pointing, applies
-cursor tracking and damped secondary motion locally, renders annotation
-overlays, inspects the UI Automation tree, reads system/process telemetry, and
+the approved transparent half-body portrait at the primary screen's bottom-right.
+The face, eyes, hair, clothes, and body remain one seamless texture on a connected
+WPF triangle mesh. A `CompositionTarget.Rendering` loop supplies display-synchronized
+motion. Compact UV deformation fields turn both irises toward the pointer with a
+small dead zone, damping, convergence, and intentional target holds. Connected
+geometry compresses the eye regions for procedural single/double blinks and moves
+the brow regions for cloud-emotion states. Independent damped springs give the
+outer hair, ponytail, earrings, and sleeve ornaments different inertia while
+retaining the left-to-right ambient breeze. One painted mouth is clipped into
+upper/lower lips and continuously coarticulated from PCM openness, width, and
+pucker descriptors around a shaded cavity with restrained teeth/tongue shading.
+Every field has a smooth falloff, so
+there is no independent portrait edge that can open into a transparent crack.
+It also renders recorded rectangle, circle, arrow, underline, label, and spotlight
+annotations across the complete virtual desktop, inspects the UI Automation tree, reads system/process telemetry, and
 performs semantic or coordinate input actions. It connects outbound
 to Ren Core over loopback WebSocket so the service never exposes a desktop
 control listener to the network.
@@ -54,10 +65,23 @@ checkpointed. Personal memory uses structured SQLite records plus FTS5 search:
 - medium-term episodes include a deterministic transcript archive on shutdown;
 - long-term profile facts are durable, and confirmed records are protected.
 
-Recall balances all three tiers. Compaction creates derived records and never
-physically deletes the original transcript. Every edit creates an append-only
-revision snapshot, and autonomous maintenance may only consolidate conservatively.
+Recall is hybrid lexical ranking rather than a raw transcript dump: exact title,
+tag, content coverage, importance, confidence, tier, and recency all contribute.
+Every context packet has a hard character budget and is balanced across five
+semantic views: profile, knowledge, episode, procedure, and commitment. A local
+context-provider tool can combine this packet with active/recent durable jobs.
+
+Stable facts may use a `(subject, memory_key)` slot. Repeating the same value
+reinforces it; a corrected value marks the old row superseded and adds a lineage
+link. Feedback adjusts future salience, while explicit correction and restoration
+remain append-only and reversible. Compaction never physically deletes the
+original transcript. Autonomous maintenance may only consolidate conservatively.
 The store rejects likely credentials and payment numbers. It uses no local model.
+
+The growth loop adds only evidence-backed structured memory: narrow explicit
+user statements become durable facts, and terminal Operator jobs contribute
+observed procedures or pitfalls. It never fine-tunes a model or rewrites
+executable code or policy, so adaptation remains inspectable and reversible.
 
 ### Managed workspace and sandbox
 
@@ -84,7 +108,8 @@ typed Ren capabilities.
 8. A shell WebSocket must explicitly advertise the tool-executor capability;
    passive diagnostics clients cannot receive or steal screen/input requests.
 9. The avatar is recordable by normal capture software; the control center and
-   ephemeral annotation overlay remain capture-excluded.
+   control-center window remains capture-excluded; the avatar and ephemeral
+   annotation overlay are intentionally included in ordinary recordings.
 10. A workspace folder is path confinement; only Docker is described as a code
     execution sandbox, and unavailable containment always fails closed.
 

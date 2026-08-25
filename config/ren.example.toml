@@ -37,6 +37,14 @@ confirm_sensitive = true
 store_screenshots = false
 default_ttl_days = 0
 
+[adult_mode]
+# Local, self-attested conversation preference. This does not grant tools or
+# alter the permissions section below.
+enabled = true
+age_attested_18_plus = true
+stated_age = 19
+consent_accepted = true
+
 [permissions]
 full_control = true
 allow_read = true

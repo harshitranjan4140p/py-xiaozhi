@@ -21,6 +21,7 @@ from .models import (
     TimerCreate,
 )
 from .permissions import PermissionEngine
+from .preferences import AdultModeUpdate, PreferenceStore
 from .timers import TimerService
 from .tools import RenToolRouter
 from .xiaozhi import XiaoZhiManager
@@ -35,6 +36,9 @@ class Runtime:
         self.jobs = JobDirector(self.database, self.events)
         self.timers = TimerService(self.database, self.events)
         self.permissions = PermissionEngine(settings.permissions)
+        self.preferences = PreferenceStore(
+            settings.data_dir / "preferences.dat", settings.adult_mode
+        )
         self.tools = RenToolRouter(
             self.jobs,
             self.memory,
@@ -43,6 +47,7 @@ class Runtime:
             self.permissions,
             settings.data_dir / "browser-profile",
             settings.data_dir / "workspace",
+            preferences=self.preferences,
         )
         self.xiaozhi = XiaoZhiManager(settings, self.events, self.tools)
         self.xiaozhi.set_conversation_observer(self._record_conversation_event)
@@ -57,7 +62,7 @@ class Runtime:
                 job, self.xiaozhi.dispatch_operator_job
             )
         )
-        self.jobs.set_completion_notify(self.xiaozhi.notify_job_result)
+        self.jobs.set_completion_notify(self._record_and_notify_job_result)
         self.timers.set_notifier(self.xiaozhi.notify_timer)
         self.xiaozhi.set_operator_ready_callback(self.jobs.wake)
         self.xiaozhi.set_operator_disconnect_callback(
@@ -65,8 +70,36 @@ class Runtime:
         )
         self.events.set_tool_shell_ready_callback(self.jobs.wake)
 
+    @property
+    def active(self) -> bool:
+        """Whether the long-lived runtime services are ready for a Shell."""
+
+        return not self._prepared_shutdown
+
+    async def _record_and_notify_job_result(self, job: Any) -> None:
+        try:
+            await self.memory.record_task_outcome(
+                job_id=job.id,
+                goal=job.goal,
+                state=job.state.value,
+                progress=job.progress,
+                result=job.result,
+                error=job.error,
+                source=job.source,
+            )
+        except Exception as exc:
+            await self.database.audit(
+                "memory-growth",
+                "memory.task_learning_failed",
+                job.id,
+                {"error": str(exc), "state": job.state.value},
+            )
+        # Result delivery remains guaranteed even if optional learning fails.
+        await self.xiaozhi.notify_job_result(job)
+
     async def start(self) -> None:
         await self.database.initialize()
+        await self.preferences.initialize()
         await self.memory.start_session(metadata={"source": "ren-core"})
         if self.permissions.full_control:
             await self.jobs.release_approval_holds()
@@ -118,6 +151,53 @@ class Runtime:
                 "prepared": True,
                 "already_prepared": False,
                 "memory": archive,
+                "errors": errors,
+            }
+
+    async def ensure_active(self) -> dict[str, Any]:
+        """Reactivate a core that survived after its previous Shell exited.
+
+        Ren Core can be started independently of Ren Shell. In that topology the
+        Shell's graceful shutdown archives memory and quiesces cloud sessions,
+        but it cannot terminate a process it does not own. A later Shell must
+        therefore resume the runtime instead of accepting a merely healthy HTTP
+        endpoint whose agents and workers are still stopped.
+        """
+
+        async with self._shutdown_lock:
+            if not self._prepared_shutdown:
+                return {"active": True, "reactivated": False, "errors": []}
+
+            errors: list[str] = []
+            try:
+                await self.memory.start_session(metadata={"source": "ren-core-resume"})
+                if self.permissions.full_control:
+                    await self.jobs.release_approval_holds()
+                await self.xiaozhi.start()
+                await self.timers.start()
+                await self.jobs.start()
+                self._memory_maintenance_task = asyncio.create_task(
+                    self._maintain_memory(), name="ren-memory-maintenance"
+                )
+                self._presence_user_text = ""
+                self._presence_assistant_parts.clear()
+                self._prepared_shutdown = False
+            except Exception as exc:
+                errors.append(str(exc))
+                await asyncio.gather(
+                    self.jobs.stop(),
+                    self.timers.stop(),
+                    self.xiaozhi.stop(),
+                    return_exceptions=True,
+                )
+                try:
+                    await self.memory.end_session(actor="ren-core-resume-failed")
+                except Exception as memory_exc:
+                    errors.append(f"memory: {memory_exc}")
+
+            return {
+                "active": not self._prepared_shutdown,
+                "reactivated": not self._prepared_shutdown,
                 "errors": errors,
             }
 
@@ -186,6 +266,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "status": "ok",
             "version": "0.1.0",
+            "runtime": {"active": runtime.active},
             "shells": runtime.events.connected_shells,
             "tool_shells": runtime.events.connected_tool_shells,
             "permissions": {
@@ -193,6 +274,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "full_control": runtime.permissions.full_control,
                 "interactive_approvals": not runtime.permissions.full_control,
             },
+            "experience": runtime.preferences.status(),
             "locale": {
                 "language": runtime.settings.language,
                 "region": runtime.settings.region,
@@ -214,9 +296,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def agents() -> list[dict[str, Any]]:
         return [runtime.xiaozhi.status(role) for role in AgentRole]
 
+    @app.get("/api/v1/preferences")
+    async def preferences() -> dict[str, Any]:
+        return runtime.preferences.status()
+
+    @app.put("/api/v1/preferences/adult-mode")
+    async def update_adult_mode(update: AdultModeUpdate) -> dict[str, Any]:
+        result = await runtime.preferences.update_adult_mode(update)
+        await runtime.database.audit(
+            "windows-user",
+            "preferences.adult_mode_updated",
+            "adult-mode",
+            {
+                "enabled": update.enabled,
+                "age_attested_18_plus": update.age_attested_18_plus,
+                "consent_accepted": update.consent_accepted,
+                "scope": "conversation-only",
+            },
+        )
+        await runtime.events.broadcast(
+            {"type": "preferences.updated", "payload": result}
+        )
+        return result
+
     @app.post("/api/v1/runtime/prepare-shutdown")
     async def prepare_shutdown() -> dict[str, Any]:
         return await runtime.prepare_shutdown()
+
+    @app.post("/api/v1/runtime/ensure-active")
+    async def ensure_active() -> dict[str, Any]:
+        result = await runtime.ensure_active()
+        if not result["active"]:
+            raise HTTPException(
+                status_code=503,
+                detail={"message": "Ren Core could not resume", **result},
+            )
+        return result
 
     @app.get("/api/v1/capabilities")
     async def capabilities() -> dict[str, Any]:
@@ -229,6 +344,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "both_agents_have_control_tools": runtime.permissions.full_control,
                 "interactive_approvals": not runtime.permissions.full_control,
             },
+            "experience": runtime.preferences.status(),
             "locale": {
                 "language": runtime.settings.language,
                 "region": runtime.settings.region,
@@ -251,13 +367,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "memory": memory_status,
             "avatar": {
                 "transparent_2d": True,
-                "rest_form": "half-body",
-                "action_form": "full-body",
-                "audio_lip_sync": True,
-                "eye_tracking": True,
-                "hair_physics": True,
+                "form": "fixed-half-body",
+                "position": "primary-bottom-right",
+                "layering": "intact-portrait-connected-deformation-mesh",
+                "audio_lip_sync": "continuous-coarticulated-pcm-mouth-deformation",
+                "eye_tracking": "frame-synchronized-local-uv-warp",
+                "blinking": "procedural-connected-mesh-deformation",
+                "pointer_attention": "gaze-hold-plus-whole-portrait-attention",
+                "hair_physics": "independent-spring-connected-mesh-fields",
+                "accessory_physics": ["ponytail", "earrings", "sleeve-ornaments"],
+                "facial_deformation": ["eyelids", "brows", "cheeks", "mouth"],
+                "idle_motion": True,
+                "speaking_motion": True,
+                "expressions": [
+                    "think", "nod", "explain", "surprised", "shy",
+                    "frustrated", "confused", "happy",
+                ],
+                "emotion_source": "xiaozhi-llm-and-tts-events",
+                "locomotion": "disabled",
+                "window_dragging": False,
+                "hair_pull_reactions": False,
+                "symbolic_reaction_glyphs": False,
+                "visibility_hotkey": "F10",
+                "offscreen_voice_mode": True,
+                "autonomous_motion": False,
                 "recording_visible": True,
-                "pointing": True,
+                "pointing": "gaze-plus-multi-monitor-annotation",
+                "annotation_shapes": [
+                    "rectangle", "circle", "arrow", "underline", "label", "spotlight",
+                ],
             },
             "system": {
                 "specifications": True,
@@ -404,6 +542,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         ]
 
+    @app.get("/api/v1/memories/context")
+    async def memory_context(
+        q: str = "",
+        limit: int = Query(8, ge=1, le=24),
+        max_chars: int = Query(12000, ge=2000, le=30000),
+    ) -> dict[str, Any]:
+        return await runtime.memory.context(q, limit=limit, max_chars=max_chars)
+
+    @app.get("/api/v1/memories/profile")
+    async def memory_profile(
+        limit: int = Query(50, ge=1, le=100),
+    ) -> dict[str, Any]:
+        return await runtime.memory.profile(limit)
+
+    @app.get("/api/v1/memories/timeline")
+    async def memory_timeline(
+        q: str = "", limit: int = Query(30, ge=1, le=100)
+    ) -> dict[str, Any]:
+        return await runtime.memory.timeline(q, limit=limit)
+
     @app.patch("/api/v1/memories/{memory_id}")
     async def update_memory(memory_id: str, updates: dict[str, Any]) -> dict[str, Any]:
         memory = await runtime.memory.update(memory_id, updates, actor="user")
@@ -416,6 +574,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not await runtime.memory.forget(memory_id, actor="user"):
             raise HTTPException(status_code=404, detail="Memory not found")
         return {"forgotten": True}
+
+    @app.get("/api/v1/memories/{memory_id}/history")
+    async def memory_history(memory_id: str) -> dict[str, Any]:
+        if await runtime.memory.get(memory_id) is None:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        return {
+            "memory_id": memory_id,
+            "revisions": await runtime.memory.history(memory_id),
+            "lineage": await runtime.memory.lineage(memory_id),
+        }
+
+    @app.post("/api/v1/memories/{memory_id}/restore")
+    async def restore_memory(memory_id: str, request: dict[str, Any]) -> dict[str, Any]:
+        try:
+            restored = await runtime.memory.restore(
+                memory_id,
+                int(request["revision_id"]),
+                actor="windows-user",
+                reason=str(request.get("reason", "")),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Memory revision not found") from exc
+        return restored.model_dump(mode="json")
+
+    @app.post("/api/v1/memories/{memory_id}/feedback")
+    async def memory_feedback(memory_id: str, request: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await runtime.memory.feedback(
+                memory_id,
+                helpful=bool(request.get("helpful", True)),
+                actor="windows-user",
+                note=str(request.get("note", "")),
+                correction=str(request.get("correction") or "") or None,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Memory not found") from exc
 
     @app.get("/api/v1/memories-export")
     async def export_memories() -> list[dict[str, Any]]:

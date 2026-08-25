@@ -11,9 +11,13 @@ public sealed class TrayController : IDisposable
     public TrayController(MainWindow main, OverlayWindow overlay, CoreClient core, Action exit)
     {
         var menu = new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add("Open Ren controls", null, (_, _) => main.Dispatcher.Invoke(main.TogglePanel));
+        menu.Items.Add("Settings and connections", null, (_, _) => main.Dispatcher.Invoke(main.ShowControlPanel));
         menu.Items.Add("Talk / interrupt", null, (_, _) => main.Dispatcher.InvokeAsync(main.ToggleListeningAsync));
-        menu.Items.Add("Reset avatar position", null, (_, _) => main.Dispatcher.Invoke(main.ResetPosition));
+        menu.Items.Add("Show Ren", null, (_, _) => main.Dispatcher.Invoke(main.RevealCompanion));
+        menu.Items.Add("Hide Ren", null, (_, _) => main.Dispatcher.InvokeAsync(main.HideCompanionAsync));
+        menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem(
+            "Visibility hotkey: F10 (Fn+F10 on media keyboards)") { Enabled = false });
+        menu.Items.Add("Restore bottom-right position", null, (_, _) => main.Dispatcher.Invoke(main.ResetPosition));
         menu.Items.Add("Clear overlay", null, (_, _) => overlay.Dispatcher.Invoke(overlay.Clear));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => main.Dispatcher.Invoke(exit));
@@ -24,7 +28,10 @@ public sealed class TrayController : IDisposable
             Visible = true,
             ContextMenuStrip = menu,
         };
-        _icon.DoubleClick += (_, _) => main.Dispatcher.Invoke(main.TogglePanel);
+        // The character and tray icon are not shortcuts to settings. Settings
+        // intentionally live in this right-click menu so grabbing Ren feels like
+        // interacting with the companion, not clicking a conventional button.
+        _icon.DoubleClick += (_, _) => main.Dispatcher.Invoke(main.RevealCompanion);
     }
 
     public void Dispose()

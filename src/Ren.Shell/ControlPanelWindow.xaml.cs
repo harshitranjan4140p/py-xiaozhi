@@ -68,6 +68,7 @@ public partial class ControlPanelWindow : Window
             TimersList.ItemsSource = await _core.GetTimersAsync() ?? [];
             ApprovalsList.ItemsSource = await _core.GetApprovalsAsync() ?? [];
             MemoriesList.ItemsSource = await _core.GetMemoriesAsync(MemoryQuery.Text) ?? [];
+            ShowPreferences(await _core.GetPreferencesAsync());
             UpdateAudioDiagnostics();
             FooterStatus.Text = $"Live status updated {DateTime.Now:T}";
         }
@@ -155,6 +156,29 @@ public partial class ControlPanelWindow : Window
         OperatorState.Text = "[OFFLINE] Ren Core is not responding";
         PresenceState.Foreground = MediaBrushes.OrangeRed;
         OperatorState.Foreground = MediaBrushes.OrangeRed;
+    }
+
+    private void ShowPreferences(PreferenceStatus? preferences)
+    {
+        if (preferences is null)
+        {
+            AdultModeState.Text = "Adult-mode status is unavailable.";
+            LocalModelState.Text = "Local-model status is unavailable.";
+            return;
+        }
+        AdultModeToggle.IsChecked = preferences.AdultMode.Enabled;
+        AgeAttestationToggle.IsChecked = preferences.AdultMode.AgeAttested18Plus;
+        AdultConsentToggle.IsChecked = preferences.AdultMode.ConsentAccepted;
+        StatedAgeBox.Text = preferences.AdultMode.StatedAge.ToString();
+        AdultModeState.Text = preferences.AdultMode.Enabled
+            ? $"[ON] Adult conversation mode; age {preferences.AdultMode.StatedAge} self-attested."
+            : "[OFF] Standard conversation mode.";
+        AdultModeState.Foreground = preferences.AdultMode.Enabled
+            ? MediaBrushes.LightGreen
+            : MediaBrushes.Gold;
+        LocalModelState.Text = preferences.FutureLocalModel.Active
+            ? "[ACTIVE] A local text model endpoint is connected."
+            : $"[NOT ACTIVE] {preferences.FutureLocalModel.Detail}";
     }
 
     private void RefreshAudioDeviceList()
@@ -264,6 +288,36 @@ public partial class ControlPanelWindow : Window
     private void OpenMicSettingsClicked(object sender, RoutedEventArgs e) =>
         Open("ms-settings:privacy-microphone");
 
+    private async void SaveAdultModeClicked(object sender, RoutedEventArgs e)
+    {
+        if (!int.TryParse(StatedAgeBox.Text, out var age) || age is < 18 or > 120)
+        {
+            FooterStatus.Text = "Enter an age from 18 to 120.";
+            return;
+        }
+        var enabled = AdultModeToggle.IsChecked == true;
+        var ageAttested = AgeAttestationToggle.IsChecked == true;
+        var consentAccepted = AdultConsentToggle.IsChecked == true;
+        if (enabled && (!ageAttested || !consentAccepted))
+        {
+            FooterStatus.Text = "Adult mode requires both the 18+ attestation and consent acknowledgement.";
+            return;
+        }
+        try
+        {
+            var preferences = await _core.UpdateAdultModeAsync(
+                enabled, ageAttested, age, consentAccepted);
+            ShowPreferences(preferences);
+            FooterStatus.Text = enabled
+                ? "Adult conversation mode saved locally and enabled."
+                : "Adult conversation mode saved locally and disabled.";
+        }
+        catch (Exception exc)
+        {
+            FooterStatus.Text = $"Could not save adult mode: {exc.Message}";
+        }
+    }
+
     private async void PairClicked(object sender, RoutedEventArgs e)
     {
         var role = (sender as WpfButton)?.Tag?.ToString() ?? "presence";
@@ -306,7 +360,7 @@ public partial class ControlPanelWindow : Window
 
     private void CoreEventReceived(object? sender, CoreEvent message)
     {
-        if (message.Type is "xiaozhi.state" or "approval.requested" or "approval.decided" or "job.updated" or "timer.updated" or "timer.fired" or "memory.proposed" or "core.connection")
+        if (message.Type is "xiaozhi.state" or "approval.requested" or "approval.decided" or "job.updated" or "timer.updated" or "timer.fired" or "memory.proposed" or "preferences.updated" or "core.connection")
             Dispatcher.InvokeAsync(RefreshAsync);
     }
 

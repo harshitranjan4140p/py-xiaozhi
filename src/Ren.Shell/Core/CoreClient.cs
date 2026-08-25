@@ -60,6 +60,13 @@ public sealed class CoreClient : IAsyncDisposable
         throw new InvalidOperationException("Ren Core did not become healthy. Start services/ren-core manually and retry.");
     }
 
+    public async Task EnsureRuntimeActiveAsync()
+    {
+        using var response = await _http.PostAsync(
+            "api/v1/runtime/ensure-active", null, _shutdown.Token);
+        response.EnsureSuccessStatusCode();
+    }
+
     public async Task ConnectEventsAsync()
     {
         if (_eventLoop is { IsCompleted: false })
@@ -132,6 +139,31 @@ public sealed class CoreClient : IAsyncDisposable
 
     public Task<List<ApprovalStatus>?> GetApprovalsAsync() =>
         _http.GetFromJsonAsync<List<ApprovalStatus>>("api/v1/approvals", Json, _shutdown.Token);
+
+    public Task<PreferenceStatus?> GetPreferencesAsync() =>
+        _http.GetFromJsonAsync<PreferenceStatus>(
+            "api/v1/preferences", Json, _shutdown.Token);
+
+    public async Task<PreferenceStatus?> UpdateAdultModeAsync(
+        bool enabled,
+        bool ageAttested18Plus,
+        int statedAge,
+        bool consentAccepted)
+    {
+        using var response = await _http.PutAsJsonAsync(
+            "api/v1/preferences/adult-mode",
+            new
+            {
+                enabled,
+                age_attested_18_plus = ageAttested18Plus,
+                stated_age = statedAge,
+                consent_accepted = consentAccepted,
+            },
+            Json,
+            _shutdown.Token);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<PreferenceStatus>(Json, _shutdown.Token);
+    }
 
     public async Task DecideApprovalAsync(string approvalId, bool approved)
     {

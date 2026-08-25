@@ -70,6 +70,16 @@ class MemoryTier(StrEnum):
     LONG = "long"
 
 
+class MemoryScope(StrEnum):
+    """Semantic view used to assemble focused context without changing retention."""
+
+    PROFILE = "profile"
+    KNOWLEDGE = "knowledge"
+    EPISODE = "episode"
+    PROCEDURE = "procedure"
+    COMMITMENT = "commitment"
+
+
 class JobCreate(BaseModel):
     goal: str = Field(min_length=1, max_length=4000)
     constraints: list[str] = Field(default_factory=list)

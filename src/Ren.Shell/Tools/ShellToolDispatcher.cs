@@ -61,7 +61,13 @@ public sealed class ShellToolDispatcher
                 "ren.avatar.point" => await PointAsync(arguments),
                 "ren.avatar.look" => await Companion().LookAtAsync(
                     Number(arguments, "x"), Number(arguments, "y")),
+                "ren.avatar.act" => await Companion().ActAsync(
+                    Text(arguments, "action"),
+                    NullableNumber(arguments, "x"), NullableNumber(arguments, "y"),
+                    Text(arguments, "message")),
                 "ren.avatar.reset" => await ResetAvatarAsync(),
+                "ren.avatar.hide" => await HideAvatarAsync(),
+                "ren.avatar.return" => await ReturnAvatarAsync(),
                 "ren.avatar.bubble" => await BubbleAsync(arguments),
                 _ => new { ok = false, error = $"Unknown shell tool: {name}" },
             };
@@ -85,7 +91,7 @@ public sealed class ShellToolDispatcher
             var overlay = JsonSerializer.SerializeToElement(new
             {
                 action = "show",
-                shape = "rectangle",
+                shape = Text(arguments, "shape", "rectangle"),
                 x,
                 y,
                 width,
@@ -104,6 +110,18 @@ public sealed class ShellToolDispatcher
     {
         Companion().ResetPosition();
         return Task.FromResult<object>(new { ok = true });
+    }
+
+    private async Task<object> HideAvatarAsync()
+    {
+        await Companion().HideCompanionAsync();
+        return new { ok = true, visible = false };
+    }
+
+    private Task<object> ReturnAvatarAsync()
+    {
+        Companion().RevealCompanion();
+        return Task.FromResult<object>(new { ok = true, visible = true });
     }
 
     private Task<object> BubbleAsync(JsonElement arguments)
@@ -257,8 +275,43 @@ public sealed class ShellToolDispatcher
     {
         if (string.IsNullOrWhiteSpace(application) || application.Length > 1024 || application.Contains('\n') || application.Contains('\r'))
             return new { ok = false, error = "Invalid application target" };
-        Process.Start(new ProcessStartInfo(application) { UseShellExecute = true });
-        return new { ok = true, application };
+        var requested = application.Trim();
+        var normalized = requested.ToLowerInvariant();
+        var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["notepad"] = "notepad.exe",
+            ["notes"] = "notepad.exe",
+            ["calculator"] = "calc.exe",
+            ["calc"] = "calc.exe",
+            ["task manager"] = "taskmgr.exe",
+            ["taskmanager"] = "taskmgr.exe",
+            ["file explorer"] = "explorer.exe",
+            ["explorer"] = "explorer.exe",
+            ["settings"] = "ms-settings:",
+            ["windows settings"] = "ms-settings:",
+            ["terminal"] = "wt.exe",
+            ["windows terminal"] = "wt.exe",
+            ["powershell"] = "powershell.exe",
+        };
+        var target = aliases.GetValueOrDefault(normalized, requested);
+        if (normalized is "brave" or "brave browser")
+            target = FindBraveExecutable() ?? "brave.exe";
+        Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+        return new { ok = true, application = requested, launched = target };
+    }
+
+    private static string? FindBraveExecutable()
+    {
+        var candidates = new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+        };
+        return candidates.FirstOrDefault(File.Exists);
     }
 
     private static string Text(JsonElement element, string name, string fallback = "") =>
@@ -274,6 +327,9 @@ public sealed class ShellToolDispatcher
 
     private static double Number(JsonElement element, string name, double fallback = 0) =>
         element.TryGetProperty(name, out var value) && value.TryGetDouble(out var number) ? number : fallback;
+
+    private static double? NullableNumber(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.TryGetDouble(out var number) ? number : null;
 
     private static string[] StringArray(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array

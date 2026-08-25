@@ -136,6 +136,25 @@ class Database:
                     actor TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS memory_links (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    from_memory_id TEXT NOT NULL,
+                    to_memory_id TEXT NOT NULL,
+                    relation TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(from_memory_id, to_memory_id, relation)
+                );
+
+                CREATE TABLE IF NOT EXISTS memory_feedback (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    memory_id TEXT NOT NULL,
+                    helpful INTEGER NOT NULL,
+                    note TEXT NOT NULL DEFAULT '',
+                    actor TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             added_tier = self._ensure_column(
@@ -185,6 +204,15 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS memory_revisions_memory
                 ON memory_revisions(memory_id, id DESC);
+
+                CREATE INDEX IF NOT EXISTS memory_links_from
+                ON memory_links(from_memory_id, id DESC);
+
+                CREATE INDEX IF NOT EXISTS memory_links_to
+                ON memory_links(to_memory_id, id DESC);
+
+                CREATE INDEX IF NOT EXISTS memory_feedback_memory
+                ON memory_feedback(memory_id, id DESC);
                 """
             )
             # Confirmed long-term memories are protected from autonomous expiry or

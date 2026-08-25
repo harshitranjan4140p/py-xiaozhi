@@ -65,6 +65,27 @@ public sealed record ApprovalStatus(
     [property: JsonPropertyName("target_window")] string? TargetWindow,
     [property: JsonPropertyName("expires_at")] DateTimeOffset ExpiresAt);
 
+public sealed record AdultModeStatus(
+    bool Enabled,
+    [property: JsonPropertyName("age_attested_18_plus")] bool AgeAttested18Plus,
+    [property: JsonPropertyName("stated_age")] int StatedAge,
+    [property: JsonPropertyName("consent_accepted")] bool ConsentAccepted,
+    [property: JsonPropertyName("consent_version")] string ConsentVersion,
+    string Scope,
+    [property: JsonPropertyName("changes_tool_permissions")] bool ChangesToolPermissions,
+    string Storage);
+
+public sealed record FutureLocalModelStatus(
+    [property: JsonPropertyName("installed_by_ren")] bool InstalledByRen,
+    bool Configured,
+    bool Active,
+    string Detail);
+
+public sealed record PreferenceStatus(
+    [property: JsonPropertyName("adult_mode")] AdultModeStatus AdultMode,
+    [property: JsonPropertyName("future_local_model")] FutureLocalModelStatus FutureLocalModel,
+    [property: JsonPropertyName("load_error")] string LoadError);
+
 public sealed record CoreEvent(
     string Type,
     [property: JsonPropertyName("request_id")] string? RequestId,

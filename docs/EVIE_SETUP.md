@@ -7,13 +7,15 @@ It does not copy a film character's artwork or voice.
 
 ## What is already built
 
-- The transparent large-ponytail character in two views: the existing chest-level
-  rest form and a new full-body Indo-futurist action form.
-- Drag-and-drop positioning on any monitor, with the position remembered.
-- Idle floating, breathing/sway, spring-style movement inertia, blinking, subtle mouse attention, and
-  playback-amplitude mouth animation. Speaking glow is disabled.
-- Left/right pointing poses. Ren can move beside a target, box it with the
-  overlay, point, and return to the position you chose.
+- The approved transparent large-ponytail half-body portrait, fixed flush to the
+  bottom-right of the primary screen.
+- A seam-safe connected portrait mesh with frame-synchronized pointer gaze,
+  procedural blinking, independent spring-damped hair/accessory motion, idle
+  breathing, subtle talking motion, one continuously coarticulated PCM-deformed
+  painted mouth, and cloud-emotion brow/cheek deformation. Speaking glow and symbolic
+  heart/star reactions are disabled.
+- Recorded multi-monitor rectangles, circles, arrows, underlines, labels, and
+  spotlights for pointing without moving the portrait.
 - Continuous XiaoZhi voice with interruption and two separately paired agents.
 - A visible isolated Edge/Chrome profile for browser jobs.
 - Free no-key web search, public-page extraction, and multi-source research.
@@ -68,8 +70,8 @@ still works; durable facts are saved in Ren's local, reviewable memory instead.
 
 ### Pairing
 
-1. Start Ren and open the control center by double-clicking the character or
-   double-clicking the tray icon.
+1. Start Ren, right-click the Ren tray icon, and select **Settings and
+   connections**. The character itself no longer opens controls.
 2. Request a Presence code and enter that six-digit code in the Presence
    agent's XiaoZhi console page.
 3. Request a different Operator code and bind it to the Operator agent.
@@ -93,49 +95,55 @@ pairings. You do not need new six-digit codes after an application update. Paste
 the latest role introductions, save in the XiaoZhi console, then use Disconnect
 and Connect once so each cloud session reloads the saved role.
 
-## Built-in two-form 2D VTuber mode
+## Built-in fixed half-body 2D mode
 
-There is no separate VTuber application to install. The approved half-body rig
-remains the normal chest-level, bottom-right view and starts instantly with very
-little CPU/GPU use. Its transparent state set contains idle, blink, soft speech,
-wide speech, point-left, and point-right artwork. A separate transparent
-full-body master automatically expands upward for movement, pointing, and active
-Operator work, then returns to the exact rest anchor you saved.
+There is no separate VTuber application to install. Ren uses the approved
+transparent half-body art and stays attached to the primary screen's bottom-right
+edge. The window cannot be dragged and there is no walking, jumping, ragdoll, or
+automatic monitor movement.
 
-- Drag the character with the left mouse button.
-- Double-click the character to open controls.
+- Right-click the Ren tray icon and select **Settings and connections** to open
+  controls. The character itself never opens a settings box.
 - Voice starts automatically when Presence is connected. Press `Win+Shift+R`
   to pause/resume listening or interrupt a reply.
-- Right-click the Ren tray icon for Talk/Interrupt, Reset avatar position,
-  Clear overlay, or Exit.
-- During a spoken reply, actual decoded voice amplitude switches smoothly
-  between closed, soft, and wide mouth states. This is responsive audio lip
-  sync without webcam tracking.
-- Ren breathes, floats subtly, blinks at varied intervals, leans toward the
-  cursor, follows you to the monitor you are actively using, moves beside
-  highlighted targets, points, and returns to the position you selected.
-- Full-body action mode preserves the same face, long ponytail, skin tone, and
-  blue-violet palette while using a practical asymmetric Indo-futurist outfit.
-- Normal desktop recording tools capture the avatar. The control center and
-  temporary screen annotations stay excluded from capture.
+- Press `F10` to hide/show Ren globally. On keyboards whose F-row defaults to
+  media controls, press `Fn+F10`.
+- Decoded XiaoZhi PCM continuously blends the opening, width, and pucker of one
+  painted mouth. The same upper/lower lip artwork separates around a shaded mouth
+  cavity with restrained teeth/tongue detail, so the character never changes to a
+  different painted mouth.
+- XiaoZhi emotion events drive real mouth choices, eyelid squint, brow motion,
+  restrained blush, cheek-puff deformation, and small whole-portrait tilts. No
+  heart, star, punctuation, or
+  other symbolic reaction glyph is rendered.
+- The face, eyes, hair, shoulders, and clothes remain one intact source texture.
+  A connected WPF mesh changes local geometry and texture coordinates: both eyes
+  follow the pointer with damping, a dead zone, and natural blinks, while the outer
+  hair, ponytail, earrings, and sleeve ornaments use independent springs over a
+  subtle left-to-right breeze. Intentional `look` and `point` targets remain held
+  instead of being immediately overwritten by cursor tracking. There are no
+  independently moving portrait cutouts, so these effects cannot expose seams.
+- Idle breathing always runs. Talking adds a sub-pixel connected head/upper-torso
+  motion and remains synchronized until the Windows playback buffer actually
+  drains, preventing the final words from being cut off.
+- Use `ren.avatar.point` for gaze plus a visible box/circle, or
+  `ren.overlay.show` directly for rectangles, circles, arrows, underlines, labels,
+  and spotlights anywhere on either monitor.
+- The avatar and temporary annotations are included in normal desktop recordings.
+  Hide/show and settings remain available from the tray.
 
-The approved rest art stays intact, but Ren clips it into lightweight runtime layers
-for both irises, the bangs, side locks, and ponytail. Eye layers track the real
-Windows pointer, while the hair layers use independent damped spring motion.
-This is not a full mesh-deforming Live2D rig, but it gives the final art visible
-secondary motion without another VTuber program or significant GPU use.
-
-The action master and its reproducible image-generation prompt are kept in
-`artifacts\concepts\fullbody`. The runtime-transparent asset is
-`src\Ren.Shell\Assets\Avatar\ren-fullbody-action-v1.png`.
+The exact selected reference is
+`assets\2d\reference\ren-halfbody-final-concept.png`. The transparent master and
+runtime resources live in `src\Ren.Shell\Assets\AvatarHalfBody`; the reproducible
+mouth preparation tool lives in `tools\avatar\prepare_deformable_mouth.py`.
 
 Visual analysis defaults to a single combined image containing every connected
 monitor. The capture reports each monitor's bounds, the virtual-desktop origin,
 and any downscaling factor so boxes and pointing coordinates remain correct on
 left-hand or vertically arranged monitors.
 
-The rig files are in `src\Ren.Shell\Assets\Avatar`. All six frames use the same
-transparent 1254x1254 canvas, so expression changes remain perfectly aligned.
+The runtime decodes one 1024x1536 portrait and one tiny mouth texture, keeping
+the texture budget below three million decoded pixels.
 
 ### Voice diagnostics
 
@@ -153,6 +161,9 @@ permissions from the same tab. If the local bridge or Ren Core reconnects, the
 voice path now retries automatically and restores the XiaoZhi listening state.
 Normal XiaoZhi connection closures are handled as reconnects and no longer tear
 down Ren's local microphone WebSocket after the first utterance.
+
+Ren does not apply an Indian-accent voice transform or run a second local speech
+recognizer. Audio and transcription remain on the existing XiaoZhi route.
 
 ### Optional archived 3D experiment
 
@@ -221,6 +232,34 @@ reports the unavailable sandbox; it never silently runs the same code on Windows
    sound when due, and show a visible 30-second alert.
 7. Ask Ren to remember a harmless preference. Review it in Memory, then use
    Confirm selected memory; confirm that Forget selected memory removes it.
+8. Correct that preference in speech, then ask “what did I prefer before?” Ren
+   should use the local history/lineage tools and distinguish the old value from
+   the current one. Ask Ren to restore it only if you want to test rollback.
+
+Memory setup requires no additional account, embedding service, or local model.
+Keep XiaoZhi cloud memory disabled: Ren's SQLite ledger is the authoritative copy.
+The role introductions make Presence query bounded local context when continuity
+matters and make Operator retain evidence-backed outcomes without duplicating
+every transcript line.
+
+Ren also performs deterministic evidence-preserving reflection after completed
+turns. Direct requests to remember, preferred names, and clear likes/dislikes
+become structured records automatically; verified Operator successes and
+failures become medium-term procedures or pitfalls. Every update remains
+versioned and reversible. Ren does not rewrite its executable code, role,
+permissions, or safety boundaries as part of learning.
+
+## Adult conversation preference
+
+Open the **Experience** tab in Ren Control Center to review the local adult-mode
+setting. It is enabled by default with an 18+ self-attestation and stated age 19.
+Saving the control writes a Windows-user-protected local preference. Presence
+can read it through `ren.preferences.status`; the setting affects conversation
+only and never changes tool permissions.
+
+No local text model is installed in this release. The same tab reports that
+state explicitly so a future OpenAI-compatible endpoint cannot be mistaken for
+an active model.
 
 ## Boundaries
 

@@ -4,11 +4,12 @@ import json
 import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from typing import Any
 from uuid import uuid4
 
 from .database import Database
-from .models import MemoryCreate, MemoryKind, MemoryRecord, MemoryTier
+from .models import MemoryCreate, MemoryKind, MemoryRecord, MemoryScope, MemoryTier
 
 
 class MemoryStore:
@@ -35,6 +36,22 @@ class MemoryStore:
         re.compile(r"\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{12,}\b", re.IGNORECASE),
         re.compile(r"\b(?:\d[ -]*?){13,19}\b"),
     )
+    _QUERY_STOP_WORDS = {
+        "a", "about", "an", "and", "are", "as", "at", "be", "did", "do",
+        "does", "for", "from", "has", "have", "how", "i", "in", "is", "it",
+        "me", "my", "of", "on", "or", "our", "please", "ren", "that", "the",
+        "their", "this", "to", "user", "was", "we", "what", "when", "where",
+        "which", "who", "why", "with", "you", "your",
+    }
+    _SCOPE_BY_KIND = {
+        MemoryKind.CORE: MemoryScope.PROFILE,
+        MemoryKind.RELATIONSHIP: MemoryScope.PROFILE,
+        MemoryKind.BOUNDARY: MemoryScope.PROFILE,
+        MemoryKind.SEMANTIC: MemoryScope.KNOWLEDGE,
+        MemoryKind.EPISODIC: MemoryScope.EPISODE,
+        MemoryKind.OPERATIONAL: MemoryScope.PROCEDURE,
+        MemoryKind.COMMITMENT: MemoryScope.COMMITMENT,
+    }
 
     def __init__(self, database: Database) -> None:
         self.db = database
@@ -214,7 +231,7 @@ class MemoryStore:
             content_parts.append(f"Ren: {assistant_text[:5500]}")
         title_seed = user_text or assistant_text or "Conversation"
         title = "Conversation: " + " ".join(title_seed.split())[:120]
-        return await self.add(
+        exchange = await self.add(
             MemoryCreate(
                 kind=MemoryKind.EPISODIC,
                 tier=MemoryTier.SHORT,
@@ -229,6 +246,182 @@ class MemoryStore:
                 confirmed=True,
             ),
             actor="memory-session",
+        )
+        try:
+            await self.learn_from_explicit_user_text(
+                user_text, source=source, sensitivity=sensitivity
+            )
+        except Exception as exc:
+            # Transcript durability must never depend on optional reflection.
+            await self.db.audit(
+                "memory-growth",
+                "memory.explicit_learning_failed",
+                exchange.id,
+                {"error": str(exc), "source": source},
+            )
+        return exchange
+
+    async def learn_from_explicit_user_text(
+        self,
+        user_text: str,
+        *,
+        source: str = "conversation",
+        sensitivity: int = 0,
+    ) -> list[MemoryRecord]:
+        """Learn only high-signal facts the user stated explicitly.
+
+        This is deterministic, evidence-preserving reflection rather than model
+        self-training. It avoids inventing implications, stores the user's exact
+        words as evidence, and routes every change through versioned memory slots.
+        """
+
+        if sensitivity >= 2 or self._contains_secret(user_text):
+            return []
+        statements = [
+            " ".join(value.split())
+            for value in re.split(r"(?:[.!?]+\s+|\r?\n+)", user_text.strip())
+            if value.strip()
+        ][:12]
+        learned: list[MemoryRecord] = []
+        for statement in statements:
+            if len(statement) < 4 or len(learned) >= 3:
+                continue
+            category: str | None = None
+            fact = statement
+            memory_key: str | None = None
+            kind = MemoryKind.SEMANTIC
+            tier = MemoryTier.MEDIUM
+            importance = 0.68
+
+            match = re.match(
+                r"^(?:please\s+)?remember(?:\s+that)?\s+(.+)$",
+                statement,
+                re.IGNORECASE,
+            )
+            if match:
+                category = "explicit-request"
+                fact = match.group(1).strip()
+                tier = MemoryTier.LONG
+                importance = 0.90
+            else:
+                match = re.match(r"^(?:please\s+)?call\s+me\s+(.+)$", statement, re.IGNORECASE)
+                if match:
+                    category = "preferred-name"
+                    fact = match.group(1).strip().rstrip(".!?").strip()
+                    memory_key = "identity.preferred_name"
+                    kind = MemoryKind.RELATIONSHIP
+                    tier = MemoryTier.LONG
+                    importance = 0.95
+                else:
+                    match = re.match(r"^my\s+name\s+is\s+(.+)$", statement, re.IGNORECASE)
+                    if match:
+                        category = "name"
+                        fact = match.group(1).strip().rstrip(".!?").strip()
+                        memory_key = "identity.name"
+                        kind = MemoryKind.RELATIONSHIP
+                        tier = MemoryTier.LONG
+                        importance = 0.95
+                    else:
+                        match = re.match(
+                            r"^i\s+(prefer|like|love|dislike|hate)\s+(.+)$",
+                            statement,
+                            re.IGNORECASE,
+                        )
+                        if match:
+                            category = "preference"
+                            fact = statement
+                            kind = MemoryKind.RELATIONSHIP
+
+            if category is None or len(fact) > 800 or self._contains_secret(fact):
+                continue
+            if memory_key is None:
+                normalized = self._normalize_memory("", fact)
+                digest = sha256(normalized.encode("utf-8")).hexdigest()[:16]
+                memory_key = f"learned.{category}.{digest}"
+            title = {
+                "explicit-request": "User asked Ren to remember",
+                "preferred-name": "User's preferred name",
+                "name": "User's name",
+                "preference": "Explicit user preference",
+            }[category]
+            record = await self.remember(
+                MemoryCreate(
+                    kind=kind,
+                    tier=tier,
+                    title=title,
+                    content=fact,
+                    source=source,
+                    confidence=1.0,
+                    sensitivity=sensitivity,
+                    importance=importance,
+                    tags=["auto-learned", "explicit-user-evidence", category],
+                    confirmed=True,
+                    metadata={
+                        "learned_by": "explicit-conversation-reflection",
+                        "learning_policy": "exact-user-evidence-v1",
+                    },
+                ),
+                actor="memory-growth",
+                subject="user",
+                memory_key=memory_key,
+                evidence=[f"User said: {statement}"],
+            )
+            learned.append(record)
+        return learned
+
+    async def record_task_outcome(
+        self,
+        *,
+        job_id: str,
+        goal: str,
+        state: str,
+        progress: str = "",
+        result: dict[str, Any] | None = None,
+        error: str | None = None,
+        source: str = "operator",
+    ) -> MemoryRecord | None:
+        """Turn verified Operator outcomes into reusable procedural evidence."""
+
+        if state not in {"completed", "failed"}:
+            return None
+        result_text = json.dumps(result or {}, ensure_ascii=False, default=str)
+        combined = f"{goal}\n{progress}\n{result_text}\n{error or ''}"
+        if self._contains_secret(combined):
+            await self.db.audit(
+                "memory-growth", "memory.task_learning_skipped", job_id,
+                {"reason": "sensitive_content", "state": state},
+            )
+            return None
+        goal_normalized = self._normalize_memory("", goal)
+        digest = sha256(goal_normalized.encode("utf-8")).hexdigest()[:16]
+        success = state == "completed"
+        detail = progress.strip()
+        if success and result:
+            detail = f"{detail}\nVerified result: {result_text}".strip()
+        elif not success:
+            detail = f"{detail}\nObserved failure: {error or 'unspecified'}".strip()
+        return await self.remember(
+            MemoryCreate(
+                kind=MemoryKind.OPERATIONAL,
+                tier=MemoryTier.MEDIUM,
+                title=("Successful workflow: " if success else "Task pitfall: ")
+                + " ".join(goal.split())[:120],
+                content=f"Goal: {goal[:1600]}\nOutcome: {detail[:8000]}",
+                source=f"job:{source}",
+                confidence=1.0,
+                importance=0.76 if success else 0.82,
+                tags=["auto-learned", "task-outcome", state],
+                confirmed=True,
+                metadata={
+                    "learned_by": "verified-task-outcome",
+                    "job_id": job_id,
+                    "outcome_state": state,
+                },
+            ),
+            actor="memory-growth",
+            subject="ren-workflow",
+            memory_key=f"task-outcome.{digest}",
+            evidence=[f"Durable job {job_id} ended as {state}."],
         )
 
     async def add(self, create: MemoryCreate, actor: str) -> MemoryRecord:
@@ -332,6 +525,117 @@ class MemoryStore:
         )
         return record
 
+    async def remember(
+        self,
+        create: MemoryCreate,
+        *,
+        actor: str,
+        memory_key: str | None = None,
+        subject: str = "user",
+        replaces_memory_id: str | None = None,
+        evidence: list[str] | None = None,
+    ) -> MemoryRecord:
+        """Store a fact in a stable slot and retain any contradicted version.
+
+        A ``memory_key`` identifies a durable fact such as ``user.favorite_tea``.
+        Saving a different value to the same subject/key supersedes the old row,
+        but never deletes it or its revision trail. Repeating the same value
+        reinforces the existing record instead of creating transcript noise.
+        """
+
+        if create.sensitivity >= 2 or self._contains_secret(
+            f"{create.title}\n{create.content}"
+        ):
+            raise ValueError("sensitive credentials or financial data cannot be remembered")
+
+        clean_subject = " ".join(subject.strip().split())[:120] or "user"
+        clean_key = self._normalize_key(memory_key or "") or None
+        metadata = dict(create.metadata)
+        metadata["subject"] = clean_subject
+        if clean_key:
+            metadata["memory_key"] = clean_key
+        if evidence:
+            metadata["evidence"] = self._merge_evidence(
+                metadata.get("evidence"), evidence
+            )
+        create = create.model_copy(update={"metadata": metadata})
+
+        previous = (
+            await self.get(replaces_memory_id)
+            if replaces_memory_id
+            else await self._find_active_slot(clean_subject, clean_key)
+        )
+        if replaces_memory_id and previous is None:
+            raise KeyError(replaces_memory_id)
+
+        if previous and self._normalize_memory(previous.title, previous.content) == self._normalize_memory(
+            create.title, create.content
+        ):
+            previous_metadata = dict(previous.metadata)
+            previous_metadata["subject"] = clean_subject
+            if clean_key:
+                previous_metadata["memory_key"] = clean_key
+            if evidence:
+                previous_metadata["evidence"] = self._merge_evidence(
+                    previous_metadata.get("evidence"), evidence
+                )
+            reinforced = await self.update(
+                previous.id,
+                {
+                    "metadata": previous_metadata,
+                    "confidence": max(previous.confidence, create.confidence),
+                    "importance": min(1.0, max(previous.importance, create.importance or 0.5) + 0.03),
+                    "confirmed": previous.confirmed or create.confirmed,
+                },
+                actor,
+                revision_action="reinforced",
+            )
+            if reinforced is None:
+                raise KeyError(previous.id)
+            await self.db.audit(
+                actor,
+                "memory.reinforced",
+                reinforced.id,
+                {"memory_key": clean_key, "subject": clean_subject},
+            )
+            return reinforced
+
+        remembered = await self.add(create, actor=actor)
+        if previous is None:
+            return remembered
+
+        linked = await self.update(
+            remembered.id,
+            {"supersedes_id": previous.id},
+            actor,
+            revision_action="supersession-linked",
+        )
+        previous_metadata = dict(previous.metadata)
+        previous_metadata["superseded_by_id"] = remembered.id
+        previous_metadata["superseded_reason"] = "newer value for the same memory slot"
+        await self.update(
+            previous.id,
+            {"status": "superseded", "metadata": previous_metadata},
+            actor,
+            revision_action="superseded",
+        )
+        now = datetime.now(UTC).isoformat()
+        await self.db.execute(
+            """
+            INSERT OR IGNORE INTO memory_links(
+                from_memory_id, to_memory_id, relation, actor, created_at
+            ) VALUES (?, ?, 'supersedes', ?, ?)
+            """,
+            (remembered.id, previous.id, actor, now),
+        )
+        await self.db.audit(
+            actor,
+            "memory.superseded",
+            previous.id,
+            {"superseded_by_id": remembered.id, "memory_key": clean_key},
+        )
+        return linked or remembered
+
     async def get(self, memory_id: str) -> MemoryRecord | None:
         row = await self.db.fetch_one(
             "SELECT * FROM memories WHERE id = ?", (memory_id,)
@@ -374,7 +678,7 @@ class MemoryStore:
             if not safe_query:
                 return []
             sql = f"""
-                SELECT m.*
+                SELECT m.*, bm25(memories_fts) AS fts_rank
                 FROM memories_fts f
                 JOIN memories m ON m.id = f.memory_id
                 WHERE memories_fts MATCH ? AND {' AND '.join(clauses)}
@@ -382,7 +686,7 @@ class MemoryStore:
                          m.confidence DESC, m.updated_at DESC
                 LIMIT ?
             """
-            parameters = [safe_query, *parameters, limit]
+            parameters = [safe_query, *parameters, min(200, max(limit * 6, 24))]
         else:
             sql = f"""
                 SELECT m.* FROM memories m
@@ -392,14 +696,29 @@ class MemoryStore:
             parameters.append(limit)
 
         rows = await self.db.fetch_all(sql, parameters)
-        return [self._from_row(row) for row in rows]
+        records = [self._from_row(row) for row in rows]
+        if query.strip():
+            indexed = list(enumerate(records))
+            indexed.sort(
+                key=lambda item: self._retrieval_score(
+                    item[1], query, result_rank=item[0]
+                ),
+                reverse=True,
+            )
+            records = [memory for _, memory in indexed]
+        return records[:limit]
 
     async def context(
-        self, query: str, limit: int = 6, session_id: str | None = None
+        self,
+        query: str,
+        limit: int = 6,
+        session_id: str | None = None,
+        max_chars: int = 12000,
     ) -> dict[str, Any]:
-        """Return balanced recall from the active session, episodes, and profile."""
+        """Return a bounded, balanced packet across Ren's structured memory views."""
 
         limit = max(1, min(int(limit), 24))
+        max_chars = max(2000, min(int(max_chars), 30000))
         await self.expire_due(actor="memory-maintenance")
         active_session = session_id or self._session_id
 
@@ -414,17 +733,24 @@ class MemoryStore:
             if active_session
             else []
         )
-        anchors = await self.search(
+        profile = await self.search(
             "",
             kinds=[
                 MemoryKind.CORE,
                 MemoryKind.BOUNDARY,
                 MemoryKind.RELATIONSHIP,
-                MemoryKind.COMMITMENT,
-                MemoryKind.SEMANTIC,
             ],
             tiers=[MemoryTier.LONG],
             limit=max(2, limit),
+        )
+        commitments = await self.search(
+            "", kinds=[MemoryKind.COMMITMENT], limit=max(2, limit)
+        )
+        procedures = await self.search(
+            "", kinds=[MemoryKind.OPERATIONAL], limit=max(2, limit)
+        )
+        knowledge = await self.search(
+            "", kinds=[MemoryKind.SEMANTIC], limit=max(2, limit)
         )
         episodes = await self.search(
             "",
@@ -440,7 +766,10 @@ class MemoryStore:
                     ("query_match", relevant),
                     ("current_session", short),
                     ("query_match", relevant[1:]),
-                    ("profile_anchor", anchors),
+                    ("profile_anchor", profile),
+                    ("active_commitment", commitments),
+                    ("proven_workflow", procedures),
+                    ("knowledge", knowledge),
                     ("recent_episode", episodes),
                 ]
             )
@@ -448,7 +777,10 @@ class MemoryStore:
             buckets.extend(
                 [
                     ("current_session", short),
-                    ("profile_anchor", anchors),
+                    ("profile_anchor", profile),
+                    ("active_commitment", commitments),
+                    ("proven_workflow", procedures),
+                    ("knowledge", knowledge),
                     ("recent_episode", episodes),
                     ("recent", recent),
                 ]
@@ -474,36 +806,63 @@ class MemoryStore:
             if not made_progress:
                 break
 
-        if selected:
+        context_memories: list[dict[str, Any]] = []
+        view_ids: dict[str, list[str]] = {scope.value: [] for scope in MemoryScope}
+        remaining_chars = max_chars
+        per_item_cap = max(500, min(2200, max_chars // max(1, len(selected))))
+        for memory, reason in selected:
+            if remaining_chars <= 0:
+                break
+            content = self._bounded_content(
+                memory.content, query, min(per_item_cap, remaining_chars)
+            )
+            scope = self._SCOPE_BY_KIND[memory.kind]
+            item = {
+                "id": memory.id,
+                "tier": memory.tier.value,
+                "scope": scope.value,
+                "kind": memory.kind.value,
+                "title": memory.title,
+                "content": content,
+                "content_truncated": content != memory.content,
+                "confidence": memory.confidence,
+                "importance": memory.importance,
+                "reason": reason,
+                "source": memory.source,
+                "subject": str(memory.metadata.get("subject") or "user"),
+                "memory_key": memory.metadata.get("memory_key"),
+                "evidence": memory.metadata.get("evidence", []),
+                "supersedes_id": memory.supersedes_id,
+                "updated_at": memory.updated_at.isoformat(),
+            }
+            context_memories.append(item)
+            view_ids[scope.value].append(memory.id)
+            remaining_chars -= len(content)
+
+        if context_memories:
             now = datetime.now(UTC).isoformat()
-            placeholders = ",".join("?" for _ in selected)
+            recalled_ids = [item["id"] for item in context_memories]
+            placeholders = ",".join("?" for _ in recalled_ids)
             await self.db.execute(
                 f"""
                 UPDATE memories
                 SET access_count = access_count + 1, last_accessed_at = ?
                 WHERE id IN ({placeholders})
                 """,
-                (now, *(memory.id for memory, _ in selected)),
+                (now, *recalled_ids),
             )
 
         return {
             "query": query,
             "session_id": active_session,
-            "memory_model": "three-tier",
-            "memories": [
-                {
-                    "id": memory.id,
-                    "tier": memory.tier.value,
-                    "kind": memory.kind.value,
-                    "title": memory.title,
-                    "content": memory.content,
-                    "confidence": memory.confidence,
-                    "importance": memory.importance,
-                    "reason": reason,
-                    "updated_at": memory.updated_at.isoformat(),
-                }
-                for memory, reason in selected
-            ],
+            "memory_model": "structured-three-tier-v3",
+            "views": view_ids,
+            "context_budget": {
+                "max_chars": max_chars,
+                "used_chars": max_chars - remaining_chars,
+                "selected": len(context_memories),
+            },
+            "memories": context_memories,
         }
 
     async def update(
@@ -513,6 +872,7 @@ class MemoryStore:
         actor: str,
         *,
         automatic: bool = False,
+        revision_action: str = "updated",
     ) -> MemoryRecord | None:
         current = await self.get(memory_id)
         if current is None:
@@ -605,7 +965,7 @@ class MemoryStore:
                 """,
                 (
                     memory_id,
-                    "updated",
+                    revision_action,
                     json.dumps(updated.model_dump(mode="json"), ensure_ascii=False),
                     actor,
                     updated.updated_at.isoformat(),
@@ -842,10 +1202,45 @@ class MemoryStore:
             ORDER BY tier, status, confirmed
             """
         )
+        feedback = await self.db.fetch_one(
+            "SELECT COUNT(*) AS count, COALESCE(SUM(helpful), 0) AS helpful FROM memory_feedback"
+        )
+        links = await self.db.fetch_one(
+            "SELECT COUNT(*) AS count FROM memory_links"
+        )
+        learned = await self.db.fetch_one(
+            "SELECT COUNT(*) AS count FROM memories "
+            "WHERE status='active' AND tags_json LIKE '%auto-learned%'"
+        )
+        scopes: dict[str, int] = {scope.value: 0 for scope in MemoryScope}
+        scope_rows = await self.db.fetch_all(
+            """
+            SELECT kind, COUNT(*) AS count FROM memories
+            WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+            GROUP BY kind
+            """,
+            (datetime.now(UTC).isoformat(),),
+        )
+        for row in scope_rows:
+            try:
+                scopes[self._SCOPE_BY_KIND[MemoryKind(row["kind"])].value] += int(
+                    row["count"]
+                )
+            except ValueError:
+                continue
         return {
-            "memory_model": "three-tier",
+            "memory_model": "structured-three-tier-v3",
             "current_session_id": self._session_id,
             "counts": rows,
+            "scopes": scopes,
+            "feedback": feedback or {"count": 0, "helpful": 0},
+            "lineage_links": int((links or {}).get("count", 0)),
+            "growth": {
+                "model": "evidence-preserving-reflection-v1",
+                "active_learned_memories": int((learned or {}).get("count", 0)),
+                "self_modifying_code": False,
+                "reversible": True,
+            },
         }
 
     async def history(self, memory_id: str) -> list[dict[str, Any]]:
@@ -871,11 +1266,306 @@ class MemoryStore:
             for row in rows
         ]
 
+    async def lineage(self, memory_id: str) -> list[dict[str, Any]]:
+        """Return contradiction/provenance links touching a memory."""
+
+        return await self.db.fetch_all(
+            """
+            SELECT id, from_memory_id, to_memory_id, relation, actor, created_at
+            FROM memory_links
+            WHERE from_memory_id = ? OR to_memory_id = ?
+            ORDER BY id ASC
+            """,
+            (memory_id, memory_id),
+        )
+
+    async def restore(
+        self,
+        memory_id: str,
+        revision_id: int,
+        *,
+        actor: str,
+        reason: str = "",
+    ) -> MemoryRecord:
+        """Restore a historical snapshot while retaining the newer revisions."""
+
+        current = await self.get(memory_id)
+        if current is None:
+            raise KeyError(memory_id)
+        row = await self.db.fetch_one(
+            """
+            SELECT snapshot_json FROM memory_revisions
+            WHERE memory_id = ? AND id = ?
+            """,
+            (memory_id, int(revision_id)),
+        )
+        if row is None:
+            raise KeyError(f"revision {revision_id}")
+        snapshot = json.loads(row["snapshot_json"])
+        restored_fields = {
+            key: snapshot[key]
+            for key in {
+                "title", "content", "confidence", "sensitivity", "tags",
+                "confirmed", "expires_at", "tier", "session_id", "importance",
+                "metadata", "protected", "supersedes_id",
+            }
+            if key in snapshot
+        }
+        restored_fields["status"] = "active"
+        metadata = dict(restored_fields.get("metadata") or {})
+        replacement_id = current.metadata.get("superseded_by_id")
+        metadata.pop("superseded_by_id", None)
+        metadata.pop("superseded_reason", None)
+        restored_fields["metadata"] = metadata
+
+        if replacement_id:
+            replacement = await self.get(str(replacement_id))
+            if replacement and replacement.status == "active":
+                replacement_metadata = dict(replacement.metadata)
+                replacement_metadata["superseded_by_id"] = memory_id
+                await self.update(
+                    replacement.id,
+                    {"status": "superseded", "metadata": replacement_metadata},
+                    actor,
+                    revision_action="superseded-by-restore",
+                )
+                await self.db.execute(
+                    """
+                    INSERT OR IGNORE INTO memory_links(
+                        from_memory_id, to_memory_id, relation, actor, created_at
+                    ) VALUES (?, ?, 'restores', ?, ?)
+                    """,
+                    (memory_id, replacement.id, actor, datetime.now(UTC).isoformat()),
+                )
+
+        restored = await self.update(
+            memory_id,
+            restored_fields,
+            actor,
+            revision_action="restored",
+        )
+        if restored is None:
+            raise KeyError(memory_id)
+        await self.db.audit(
+            actor,
+            "memory.restored",
+            memory_id,
+            {"revision_id": int(revision_id), "reason": reason},
+        )
+        return restored
+
+    async def feedback(
+        self,
+        memory_id: str,
+        *,
+        helpful: bool,
+        actor: str,
+        note: str = "",
+        correction: str | None = None,
+    ) -> dict[str, Any]:
+        """Record recall quality and optionally create a correction with lineage."""
+
+        current = await self.get(memory_id)
+        if current is None:
+            raise KeyError(memory_id)
+        clean_note = " ".join(note.strip().split())[:1000]
+        await self.db.execute(
+            """
+            INSERT INTO memory_feedback(memory_id, helpful, note, actor, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                memory_id,
+                1 if helpful else -1,
+                clean_note,
+                actor,
+                datetime.now(UTC).isoformat(),
+            ),
+        )
+        new_importance = min(
+            1.0,
+            max(0.05, current.importance + (0.04 if helpful else -0.08)),
+        )
+        await self.update(
+            memory_id,
+            {"importance": new_importance},
+            actor,
+            revision_action="feedback",
+        )
+        corrected: MemoryRecord | None = None
+        clean_correction = (correction or "").strip()
+        if clean_correction:
+            corrected = await self.remember(
+                MemoryCreate(
+                    kind=current.kind,
+                    tier=current.tier,
+                    title=current.title,
+                    content=clean_correction,
+                    source=f"correction:{actor}",
+                    confidence=1.0,
+                    sensitivity=current.sensitivity,
+                    tags=current.tags,
+                    confirmed=True,
+                    importance=max(current.importance, 0.8),
+                    metadata=current.metadata,
+                ),
+                actor=actor,
+                memory_key=str(current.metadata.get("memory_key") or "") or None,
+                subject=str(current.metadata.get("subject") or "user"),
+                replaces_memory_id=current.id,
+                evidence=[clean_note] if clean_note else ["explicit correction"],
+            )
+        await self.db.audit(
+            actor,
+            "memory.feedback",
+            memory_id,
+            {"helpful": helpful, "corrected_memory_id": corrected.id if corrected else None},
+        )
+        return {
+            "memory_id": memory_id,
+            "helpful": helpful,
+            "importance": new_importance,
+            "corrected_memory_id": corrected.id if corrected else None,
+        }
+
+    async def profile(self, limit: int = 50) -> dict[str, Any]:
+        records = await self.search(
+            "",
+            kinds=[MemoryKind.CORE, MemoryKind.RELATIONSHIP, MemoryKind.BOUNDARY],
+            tiers=[MemoryTier.LONG],
+            limit=max(1, min(int(limit), 100)),
+        )
+        return {
+            "scope": MemoryScope.PROFILE.value,
+            "memories": [self._memory_view(memory) for memory in records],
+        }
+
+    async def timeline(
+        self, query: str = "", *, limit: int = 30
+    ) -> dict[str, Any]:
+        records = await self.search(
+            query,
+            kinds=[MemoryKind.EPISODIC, MemoryKind.COMMITMENT],
+            limit=max(1, min(int(limit), 100)),
+        )
+        records.sort(key=lambda memory: memory.created_at, reverse=True)
+        return {
+            "query": query,
+            "memories": [self._memory_view(memory) for memory in records],
+        }
+
     async def export(self) -> list[dict[str, Any]]:
         rows = await self.db.fetch_all(
             "SELECT * FROM memories ORDER BY created_at ASC"
         )
         return [self._from_row(row).model_dump(mode="json") for row in rows]
+
+    async def _find_active_slot(
+        self, subject: str, memory_key: str | None
+    ) -> MemoryRecord | None:
+        if not memory_key:
+            return None
+        rows = await self.db.fetch_all(
+            "SELECT * FROM memories WHERE status = 'active' ORDER BY updated_at DESC"
+        )
+        for row in rows:
+            memory = self._from_row(row)
+            if (
+                str(memory.metadata.get("subject") or "user").casefold()
+                == subject.casefold()
+                and self._normalize_key(str(memory.metadata.get("memory_key") or ""))
+                == memory_key
+            ):
+                return memory
+        return None
+
+    @classmethod
+    def _query_terms(cls, query: str) -> list[str]:
+        raw = re.findall(r"[\w.-]+", query.casefold(), flags=re.UNICODE)
+        meaningful = [token for token in raw if token not in cls._QUERY_STOP_WORDS]
+        return (meaningful or raw)[:24]
+
+    @classmethod
+    def _retrieval_score(
+        cls, memory: MemoryRecord, query: str, *, result_rank: int
+    ) -> float:
+        terms = cls._query_terms(query)
+        title = cls._normalize_memory(memory.title, "")
+        content = cls._normalize_memory("", memory.content)
+        tags = cls._normalize_memory(" ".join(memory.tags), "")
+        title_hits = sum(1 for term in terms if term in title)
+        tag_hits = sum(1 for term in terms if term in tags)
+        content_hits = sum(1 for term in terms if term in content)
+        coverage = len(
+            {term for term in terms if term in title or term in tags or term in content}
+        ) / max(1, len(terms))
+        normalized_query = cls._normalize_memory(query, "")
+        exact = 1.0 if normalized_query and normalized_query in f"{title} {content}" else 0.0
+        age_days = max(
+            0.0,
+            (datetime.now(UTC) - memory.updated_at).total_seconds() / 86400,
+        )
+        recency = 1.0 / (1.0 + age_days / 30.0)
+        tier_bonus = {
+            MemoryTier.SHORT: 0.15,
+            MemoryTier.MEDIUM: 0.25,
+            MemoryTier.LONG: 0.4,
+        }[memory.tier]
+        return (
+            coverage * 5.0
+            + title_hits * 1.8
+            + tag_hits * 1.2
+            + content_hits * 0.45
+            + exact * 2.0
+            + memory.importance * 1.8
+            + memory.confidence * 0.8
+            + tier_bonus
+            + recency * 0.4
+            + 1.0 / (1.0 + result_rank)
+        )
+
+    @classmethod
+    def _bounded_content(cls, content: str, query: str, limit: int) -> str:
+        if len(content) <= limit:
+            return content
+        marker = "\n[…memory excerpt…]\n"
+        terms = cls._query_terms(query)
+        lower = content.casefold()
+        positions = [lower.find(term) for term in terms if lower.find(term) >= 0]
+        if positions:
+            center = min(positions)
+            start = max(0, center - limit // 3)
+            end = min(len(content), start + limit - len(marker))
+            prefix = marker if start > 0 else ""
+            suffix = marker if end < len(content) else ""
+            return (prefix + content[start:end] + suffix)[:limit]
+        head = max(1, (limit - len(marker)) // 2)
+        tail = max(1, limit - len(marker) - head)
+        return content[:head] + marker + content[-tail:]
+
+    @classmethod
+    def _memory_view(cls, memory: MemoryRecord) -> dict[str, Any]:
+        return {
+            **memory.model_dump(mode="json"),
+            "scope": cls._SCOPE_BY_KIND[memory.kind].value,
+            "subject": str(memory.metadata.get("subject") or "user"),
+            "memory_key": memory.metadata.get("memory_key"),
+            "evidence": memory.metadata.get("evidence", []),
+        }
+
+    @staticmethod
+    def _normalize_key(value: str) -> str:
+        return ".".join(re.findall(r"[\w-]+", value.casefold(), flags=re.UNICODE))[:200]
+
+    @staticmethod
+    def _merge_evidence(existing: Any, incoming: list[str]) -> list[str]:
+        values = existing if isinstance(existing, list) else []
+        merged: list[str] = []
+        for value in [*values, *incoming]:
+            clean = " ".join(str(value).strip().split())[:1000]
+            if clean and clean not in merged:
+                merged.append(clean)
+        return merged[-20:]
 
     async def _ensure_session(self) -> str:
         if self._session_id is None:
@@ -958,16 +1648,11 @@ class MemoryStore:
 
     @staticmethod
     def _fts_query(query: str) -> str:
-        tokens = [
-            "".join(
-                character
-                for character in token
-                if character.isalnum() or character in "_-."
-            )
-            for token in query.split()
-        ]
-        tokens = [token for token in tokens if token]
-        return " OR ".join(f'"{token}"' for token in tokens[:24])
+        tokens = MemoryStore._query_terms(query)
+        return " OR ".join(
+            f'"{token}"*' if len(token) >= 3 else f'"{token}"'
+            for token in tokens
+        )
 
     @staticmethod
     def _json_safe(value: Any) -> Any:

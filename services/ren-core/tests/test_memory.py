@@ -126,12 +126,14 @@ async def test_balanced_context_recalls_all_three_tiers_and_tracks_access(tmp_pa
     context = await store.context("Aurora", limit=6)
     returned = {item["id"]: item for item in context["memories"]}
     assert context["session_id"] == session_id
-    assert context["memory_model"] == "three-tier"
+    assert context["memory_model"] == "structured-three-tier-v3"
     assert anchor.id in returned
     assert episode.id in returned
     assert short and short.id in returned
     assert {item["tier"] for item in returned.values()} == {"short", "medium", "long"}
     assert (await store.get(short.id)).access_count == 1
+    assert context["views"]["profile"] == [anchor.id]
+    assert context["context_budget"]["used_chars"] <= 12000
 
     # The rows remain queryable after recreating the store, which models a restart.
     restarted_store = MemoryStore(database)
@@ -198,6 +200,63 @@ async def test_sensitive_exchange_is_not_persisted(tmp_path: Path) -> None:
     )
     assert audit and audit["action"] == "memory.exchange_skipped"
     assert "hunter-two" not in audit["detail_json"]
+
+
+@pytest.mark.asyncio
+async def test_explicit_conversation_learning_is_durable_and_reinforced(
+    tmp_path: Path,
+) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    store = MemoryStore(database)
+    await store.start_session(session_id="growth")
+
+    await store.record_exchange("Call me Flip.", "Got it.")
+    await store.record_exchange("Call me Flip.", "Of course.")
+    profile = await store.profile(limit=20)
+    learned = [
+        memory for memory in profile["memories"]
+        if memory["metadata"].get("memory_key") == "identity.preferred_name"
+    ]
+
+    assert len(learned) == 1
+    assert learned[0]["content"] == "Flip"
+    assert learned[0]["tier"] == MemoryTier.LONG.value
+    assert learned[0]["protected"] is True
+    assert learned[0]["importance"] > 0.95
+    assert [item["action"] for item in await store.history(learned[0]["id"])] == [
+        "created",
+        "reinforced",
+    ]
+    stats = await store.statistics()
+    assert stats["growth"]["active_learned_memories"] == 1
+    assert stats["growth"]["self_modifying_code"] is False
+
+
+@pytest.mark.asyncio
+async def test_verified_task_outcomes_become_reversible_procedural_memory(
+    tmp_path: Path,
+) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    store = MemoryStore(database)
+
+    outcome = await store.record_task_outcome(
+        job_id="job-1",
+        goal="Open Notepad and write the research summary",
+        state="completed",
+        progress="Notepad text was observed through UI Automation",
+        result={"window": "Untitled - Notepad", "characters": 240},
+    )
+
+    assert outcome and outcome.kind == MemoryKind.OPERATIONAL
+    assert outcome.tier == MemoryTier.MEDIUM
+    assert outcome.metadata["job_id"] == "job-1"
+    assert [memory.id for memory in await store.search("Notepad research summary")] == [
+        outcome.id
+    ]
+    assert await store.forget(outcome.id, "user") is True
+    assert (await store.get(outcome.id)).status == "forgotten"  # type: ignore[union-attr]
 
 
 @pytest.mark.asyncio
@@ -332,6 +391,141 @@ async def test_important_recalled_episode_can_be_promoted_safely(tmp_path: Path)
         await store.promote(
             proposed.id, MemoryTier.LONG, actor="operator", automatic=True
         )
+
+
+@pytest.mark.asyncio
+async def test_memory_slots_supersede_contradictions_without_losing_history(
+    tmp_path: Path,
+) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    store = MemoryStore(database)
+    original = await store.remember(
+        MemoryCreate(
+            kind=MemoryKind.RELATIONSHIP,
+            title="Preferred tea",
+            content="The user prefers masala chai.",
+            confirmed=True,
+        ),
+        actor="presence",
+        subject="user",
+        memory_key="preferences.tea",
+        evidence=["User stated this directly."],
+    )
+    replacement = await store.remember(
+        MemoryCreate(
+            kind=MemoryKind.RELATIONSHIP,
+            title="Preferred tea",
+            content="The user now prefers green tea.",
+            confirmed=True,
+        ),
+        actor="presence",
+        subject="user",
+        memory_key="preferences.tea",
+        evidence=["User corrected the earlier preference."],
+    )
+
+    assert (await store.get(original.id)).status == "superseded"  # type: ignore[union-attr]
+    assert replacement.supersedes_id == original.id
+    assert not await store.search("masala")
+    assert [memory.id for memory in await store.search("green tea")] == [replacement.id]
+    lineage = await store.lineage(replacement.id)
+    assert lineage[0]["relation"] == "supersedes"
+    assert len(await store.history(original.id)) == 2
+
+
+@pytest.mark.asyncio
+async def test_repeated_memory_reinforces_one_record(tmp_path: Path) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    store = MemoryStore(database)
+    create = MemoryCreate(
+        kind=MemoryKind.SEMANTIC,
+        title="Amazon locale",
+        content="Use Amazon.in by default.",
+        confirmed=True,
+        importance=0.7,
+    )
+    first = await store.remember(
+        create, actor="presence", memory_key="defaults.amazon", evidence=["first"]
+    )
+    second = await store.remember(
+        create, actor="presence", memory_key="defaults.amazon", evidence=["repeated"]
+    )
+
+    assert first.id == second.id
+    assert second.importance > first.importance
+    assert second.metadata["evidence"] == ["first", "repeated"]
+    assert [item["action"] for item in await store.history(first.id)] == [
+        "created",
+        "reinforced",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_feedback_correction_and_restore_are_reversible(tmp_path: Path) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    store = MemoryStore(database)
+    original = await store.remember(
+        MemoryCreate(
+            kind=MemoryKind.RELATIONSHIP,
+            title="Favorite color",
+            content="The user's favorite color is blue.",
+            confirmed=True,
+        ),
+        actor="presence",
+        memory_key="preferences.color",
+    )
+    result = await store.feedback(
+        original.id,
+        helpful=False,
+        actor="presence",
+        note="The user explicitly corrected this.",
+        correction="The user's favorite color is violet.",
+    )
+    corrected = await store.get(result["corrected_memory_id"])
+    assert corrected and corrected.content.endswith("violet.")
+    assert (await store.get(original.id)).status == "superseded"  # type: ignore[union-attr]
+
+    original_revision = (await store.history(original.id))[0]["revision_id"]
+    restored = await store.restore(
+        original.id, original_revision, actor="user", reason="Undo correction"
+    )
+    assert restored.status == "active"
+    assert restored.content.endswith("blue.")
+    assert (await store.get(corrected.id)).status == "superseded"  # type: ignore[union-attr]
+    assert (await store.history(original.id))[-1]["action"] == "restored"
+
+
+@pytest.mark.asyncio
+async def test_context_is_bounded_and_exposes_structured_views(tmp_path: Path) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    store = MemoryStore(database)
+    for index, kind in enumerate(
+        (MemoryKind.CORE, MemoryKind.SEMANTIC, MemoryKind.OPERATIONAL, MemoryKind.COMMITMENT)
+    ):
+        await store.add(
+            MemoryCreate(
+                kind=kind,
+                title=f"Aurora {kind.value}",
+                content=(f"Aurora {kind.value} detail " * 300),
+                confirmed=True,
+                tier=MemoryTier.LONG,
+            ),
+            actor="test",
+        )
+    context = await store.context("Aurora detail", limit=8, max_chars=2400)
+    assert sum(len(item["content"]) for item in context["memories"]) <= 2400
+    assert context["context_budget"]["used_chars"] <= 2400
+    assert {item["scope"] for item in context["memories"]} >= {
+        "profile",
+        "knowledge",
+        "procedure",
+        "commitment",
+    }
+    assert all(item["content_truncated"] for item in context["memories"])
 
 
 @pytest.mark.asyncio

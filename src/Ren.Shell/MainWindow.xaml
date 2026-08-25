@@ -1,223 +1,138 @@
 <Window x:Class="Ren.Shell.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Width="430" Height="370" AllowsTransparency="True" Background="Transparent"
+        Width="520" Height="680" AllowsTransparency="True" Background="Transparent"
         WindowStyle="None" ShowInTaskbar="False" Topmost="True" ResizeMode="NoResize"
         SnapsToDevicePixels="True" UseLayoutRounding="True">
     <Window.Resources>
-        <Storyboard x:Key="IdleFloat">
-            <DoubleAnimation Storyboard.TargetName="CharacterShift"
-                             Storyboard.TargetProperty="Y"
-                             From="0" To="-4" Duration="0:0:1.9"
-                             AutoReverse="True" RepeatBehavior="Forever" />
-            <DoubleAnimation Storyboard.TargetName="RigBreath"
+        <Storyboard x:Key="IdleMotion">
+            <DoubleAnimation Storyboard.TargetName="PortraitBreath"
                              Storyboard.TargetProperty="ScaleX"
-                             From="1" To="1.004" Duration="0:0:2.6"
+                             From="1" To="1.0015" Duration="0:0:2.9"
                              AutoReverse="True" RepeatBehavior="Forever" />
-            <DoubleAnimation Storyboard.TargetName="RigBreath"
+            <DoubleAnimation Storyboard.TargetName="PortraitBreath"
                              Storyboard.TargetProperty="ScaleY"
-                             From="1" To="1.009" Duration="0:0:2.6"
-                             AutoReverse="True" RepeatBehavior="Forever" />
-            <DoubleAnimation Storyboard.TargetName="RigSway"
-                             Storyboard.TargetProperty="Angle"
-                             From="-0.28" To="0.28" Duration="0:0:3.4"
+                             From="1" To="1.004" Duration="0:0:2.9"
                              AutoReverse="True" RepeatBehavior="Forever" />
         </Storyboard>
     </Window.Resources>
 
-    <Grid Background="Transparent">
-        <Viewbox x:Name="RestStage" Margin="0,24,0,0" Stretch="Uniform">
-            <Grid x:Name="CharacterRig" Width="1254" Height="1254"
-                  Cursor="SizeAll" RenderTransformOrigin="0.5,0.7"
-                  MouseLeftButtonDown="CharacterMouseDown">
-                <Grid.RenderTransform>
-                <TransformGroup>
-                    <ScaleTransform x:Name="RigBreath" ScaleX="1" ScaleY="1" />
-                    <ScaleTransform x:Name="CharacterScale" ScaleX="1" ScaleY="1" />
-                    <RotateTransform x:Name="RigSway" Angle="0" />
-                    <RotateTransform x:Name="PhysicsSway" Angle="0" />
-                    <RotateTransform x:Name="MotionLean" Angle="0" />
-                    <RotateTransform x:Name="CharacterTilt" Angle="0" />
-                    <TranslateTransform x:Name="CharacterShift" />
-                </TransformGroup>
-                </Grid.RenderTransform>
-
-                <!-- The approved PNG remains the only art source. These clips
-                     make it a reversible, low-cost layered rig at runtime. -->
-                <Grid x:Name="LayeredRigCanvas">
-                    <Image x:Name="PonytailImage" Width="1254" Height="1254" Stretch="Fill"
-                           RenderTransformOrigin="0.52,0.09">
-                        <Image.Clip>
-                            <PathGeometry Figures="M610,30 C760,-10 860,60 850,175 C920,245 1010,330 1040,455 C1150,535 1230,650 1210,835 C1190,1025 1100,1155 985,1110 C920,1065 1005,970 990,890 C915,830 865,730 820,625 C770,540 710,445 690,330 C680,235 640,145 610,30 Z"/>
-                        </Image.Clip>
-                        <Image.RenderTransform>
-                            <TransformGroup>
-                                <RotateTransform x:Name="PonytailPhysics" />
-                                <TranslateTransform x:Name="PonytailShift" />
-                            </TransformGroup>
-                        </Image.RenderTransform>
-                    </Image>
-
-                    <Ellipse x:Name="LeftEyeWhite" Width="54" Height="35" Margin="520,410,0,0"
-                             HorizontalAlignment="Left" VerticalAlignment="Top" Fill="#FFF4F1EA"/>
-                    <Ellipse x:Name="RightEyeWhite" Width="54" Height="35" Margin="661,404,0,0"
-                             HorizontalAlignment="Left" VerticalAlignment="Top" Fill="#FFF4F1EA"/>
-
-                    <Image x:Name="CharacterImage" Width="1254" Height="1254" Stretch="Fill">
-                        <Image.Clip>
-                            <CombinedGeometry GeometryCombineMode="Exclude">
-                                <CombinedGeometry.Geometry1><RectangleGeometry Rect="0,0,1254,1254"/></CombinedGeometry.Geometry1>
-                                <CombinedGeometry.Geometry2>
-                                    <GeometryGroup>
-                                        <PathGeometry Figures="M610,30 C760,-10 860,60 850,175 C920,245 1010,330 1040,455 C1150,535 1230,650 1210,835 C1190,1025 1100,1155 985,1110 C920,1065 1005,970 990,890 C915,830 865,730 820,625 C770,540 710,445 690,330 C680,235 640,145 610,30 Z"/>
-                                        <PathGeometry Figures="M423,175 C470,135 540,145 608,192 C626,255 620,325 575,385 C535,420 495,390 460,350 C435,300 420,235 423,175 Z"/>
-                                        <PathGeometry Figures="M548,160 C610,125 687,140 748,185 C770,235 760,315 708,372 C660,397 615,375 580,335 C555,285 543,220 548,160 Z"/>
-                                        <PathGeometry Figures="M398,285 C430,260 478,285 505,350 C516,445 500,570 470,690 C430,720 400,665 392,580 C385,470 385,360 398,285 Z"/>
-                                        <PathGeometry Figures="M724,260 C770,250 812,300 825,380 C830,480 805,600 766,704 C730,716 710,665 718,575 C730,470 716,360 724,260 Z"/>
-                                        <EllipseGeometry Center="547,427" RadiusX="25" RadiusY="22"/>
-                                        <EllipseGeometry Center="689,421" RadiusX="25" RadiusY="22"/>
-                                    </GeometryGroup>
-                                </CombinedGeometry.Geometry2>
-                            </CombinedGeometry>
-                        </Image.Clip>
-                    </Image>
-
-                    <Image x:Name="LeftEyeImage" Width="1254" Height="1254" Stretch="Fill">
-                        <Image.Clip><EllipseGeometry Center="547,427" RadiusX="25" RadiusY="22"/></Image.Clip>
-                        <Image.RenderTransform><TranslateTransform x:Name="LeftEyeShift"/></Image.RenderTransform>
-                    </Image>
-                    <Image x:Name="RightEyeImage" Width="1254" Height="1254" Stretch="Fill">
-                        <Image.Clip><EllipseGeometry Center="689,421" RadiusX="25" RadiusY="22"/></Image.Clip>
-                        <Image.RenderTransform><TranslateTransform x:Name="RightEyeShift"/></Image.RenderTransform>
-                    </Image>
-
-                    <Image x:Name="LeftSideHairImage" Width="1254" Height="1254" Stretch="Fill" RenderTransformOrigin="0.40,0.24">
-                        <Image.Clip><PathGeometry Figures="M398,285 C430,260 478,285 505,350 C516,445 500,570 470,690 C430,720 400,665 392,580 C385,470 385,360 398,285 Z"/></Image.Clip>
-                        <Image.RenderTransform><RotateTransform x:Name="LeftSideHairPhysics"/></Image.RenderTransform>
-                    </Image>
-                    <Image x:Name="RightSideHairImage" Width="1254" Height="1254" Stretch="Fill" RenderTransformOrigin="0.59,0.23">
-                        <Image.Clip><PathGeometry Figures="M724,260 C770,250 812,300 825,380 C830,480 805,600 766,704 C730,716 710,665 718,575 C730,470 716,360 724,260 Z"/></Image.Clip>
-                        <Image.RenderTransform><RotateTransform x:Name="RightSideHairPhysics"/></Image.RenderTransform>
-                    </Image>
-                    <Image x:Name="LeftBangImage" Width="1254" Height="1254" Stretch="Fill" RenderTransformOrigin="0.47,0.16">
-                        <Image.Clip><PathGeometry Figures="M423,175 C470,135 540,145 608,192 C626,255 620,325 575,385 C535,420 495,390 460,350 C435,300 420,235 423,175 Z"/></Image.Clip>
-                        <Image.RenderTransform><RotateTransform x:Name="LeftBangPhysics"/></Image.RenderTransform>
-                    </Image>
-                    <Image x:Name="RightBangImage" Width="1254" Height="1254" Stretch="Fill" RenderTransformOrigin="0.52,0.15">
-                        <Image.Clip><PathGeometry Figures="M548,160 C610,125 687,140 748,185 C770,235 760,315 708,372 C660,397 615,375 580,335 C555,285 543,220 548,160 Z"/></Image.Clip>
-                        <Image.RenderTransform><RotateTransform x:Name="RightBangPhysics"/></Image.RenderTransform>
-                    </Image>
-                </Grid>
-
-                <Image x:Name="FullFrameImage" Width="1254" Height="1254" Stretch="Fill"
-                       Visibility="Collapsed" IsHitTestVisible="False"/>
-            </Grid>
-        </Viewbox>
-
-        <Viewbox x:Name="FullBodyStage" Margin="5,28,5,4" Stretch="Uniform"
-                 Visibility="Collapsed" Opacity="0">
-            <Grid x:Name="FullBodyRig" Width="1024" Height="1536"
-                  Cursor="SizeAll" RenderTransformOrigin="0.5,0.62"
-                  MouseLeftButtonDown="CharacterMouseDown">
+    <Grid>
+        <!-- One intact portrait texture is transformed as a unit. Nothing in the
+             face, eyes, hair, clothing, or shoulders is clipped into a moving
+             piece, so cursor attention cannot expose transparent seams. -->
+        <Viewbox x:Name="HalfBodyStage" Margin="0,22,0,0" Stretch="Uniform"
+                 HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+            <Grid x:Name="CharacterRig" Width="1024" Height="1536"
+                  RenderTransformOrigin="0.5,0.43"
+                  RenderOptions.BitmapScalingMode="HighQuality">
                 <Grid.RenderTransform>
                     <TransformGroup>
-                        <ScaleTransform x:Name="FullBodyBreath" ScaleX="1" ScaleY="1" />
-                        <RotateTransform x:Name="FullBodyPhysicsSway" />
-                        <RotateTransform x:Name="FullBodyTilt" />
-                        <TranslateTransform x:Name="FullBodyShift" />
+                        <ScaleTransform x:Name="PortraitBreath" ScaleX="1" ScaleY="1" />
+                        <ScaleTransform x:Name="PortraitEmotionScale" ScaleX="1" ScaleY="1" />
+                        <RotateTransform x:Name="PortraitTilt" />
+                        <TranslateTransform x:Name="PortraitAttentionShift" />
                     </TransformGroup>
                 </Grid.RenderTransform>
 
-                <Grid x:Name="FullBodyNeutralRig" Width="1024" Height="1536">
-                    <!-- The generated full-body master is split at runtime so the
-                         ponytail keeps secondary motion without another renderer. -->
-                    <!-- Skin-colored backing is visible only through the tiny eye
-                         and mouth cutouts while those layers blink or deform. -->
-                    <Ellipse Width="34" Height="22" Margin="451,216,0,0"
-                             HorizontalAlignment="Left" VerticalAlignment="Top" Fill="#C77B5C" />
-                    <Ellipse Width="34" Height="22" Margin="533,212,0,0"
-                             HorizontalAlignment="Left" VerticalAlignment="Top" Fill="#C77B5C" />
-                    <Border Width="44" Height="25" Margin="490,267,0,0"
-                            HorizontalAlignment="Left" VerticalAlignment="Top"
-                            Background="#C77B5C" CornerRadius="12" />
+                <Viewport3D x:Name="PortraitViewport" Width="1024" Height="1536"
+                            IsHitTestVisible="False" ClipToBounds="False">
+                    <Viewport3D.Camera>
+                        <OrthographicCamera Position="0,0,2" LookDirection="0,0,-1"
+                                            UpDirection="0,1,0" Width="1" />
+                    </Viewport3D.Camera>
+                </Viewport3D>
 
-                    <Image x:Name="FullBodyBaseImage" Width="1024" Height="1536" Stretch="Fill">
-                    <Image.Clip>
-                        <CombinedGeometry GeometryCombineMode="Exclude">
-                            <CombinedGeometry.Geometry1>
-                                <RectangleGeometry Rect="0,0,1024,1536" />
-                            </CombinedGeometry.Geometry1>
-                            <CombinedGeometry.Geometry2>
-                                <GeometryGroup>
-                                    <PathGeometry Figures="M500,22 C615,-8 694,42 678,128 C732,178 764,242 800,324 C833,400 805,498 710,558 C653,549 650,493 692,438 C690,374 636,320 592,260 C546,203 520,116 500,22 Z" />
-                                    <EllipseGeometry Center="468,227" RadiusX="17" RadiusY="11" />
-                                    <EllipseGeometry Center="550,223" RadiusX="17" RadiusY="11" />
-                                    <RectangleGeometry Rect="490,267,44,25" RadiusX="10" RadiusY="10" />
-                                </GeometryGroup>
-                            </CombinedGeometry.Geometry2>
-                        </CombinedGeometry>
-                    </Image.Clip>
+                <!-- A single painted mouth is split into its own upper and lower
+                     halves. PCM moves those same lips around one shaded cavity;
+                     no alternate mouth artwork is ever swapped in. -->
+                <Grid x:Name="MouthRig" Width="76" Height="54"
+                      Margin="459,582,0,0" HorizontalAlignment="Left"
+                      VerticalAlignment="Top" IsHitTestVisible="False"
+                      RenderTransformOrigin="0.5,0.5">
+                    <Grid.RenderTransform>
+                        <ScaleTransform x:Name="MouthShapeScale" ScaleX="1" ScaleY="1" />
+                    </Grid.RenderTransform>
+
+                    <Grid x:Name="MouthCavity" Width="50" Height="17"
+                          HorizontalAlignment="Center" VerticalAlignment="Center"
+                          Opacity="0" ClipToBounds="True"
+                          RenderTransformOrigin="0.5,0.5">
+                        <Grid.RenderTransform>
+                            <ScaleTransform x:Name="MouthCavityScale" ScaleX="0.7" ScaleY="0.08" />
+                        </Grid.RenderTransform>
+                        <Border CornerRadius="9">
+                            <Border.Background>
+                                <RadialGradientBrush Center="0.5,0.35" GradientOrigin="0.5,0.35"
+                                                     RadiusX="0.68" RadiusY="0.92">
+                                    <GradientStop Color="#FF4B2230" Offset="0" />
+                                    <GradientStop Color="#FF241018" Offset="0.72" />
+                                    <GradientStop Color="#FF12070C" Offset="1" />
+                                </RadialGradientBrush>
+                            </Border.Background>
+                        </Border>
+                        <Border x:Name="MouthTeeth" Width="35" Height="4.5"
+                                Margin="0,1,0,0" VerticalAlignment="Top"
+                                Background="#FFF3E4DB" CornerRadius="0,0,5,5"
+                                Opacity="0" />
+                        <Ellipse x:Name="MouthTongue" Width="28" Height="7"
+                                 Margin="0,0,0,-2" VerticalAlignment="Bottom"
+                                 Fill="#FFB65767" Opacity="0" />
+                    </Grid>
+
+                    <Image x:Name="MouthUpperImage" Stretch="Fill"
+                           RenderTransformOrigin="0.5,0.5">
+                        <Image.Clip>
+                            <RectangleGeometry Rect="0,0,76,27" />
+                        </Image.Clip>
+                        <Image.RenderTransform>
+                            <TranslateTransform x:Name="MouthUpperShift" />
+                        </Image.RenderTransform>
                     </Image>
-                    <Image x:Name="FullBodyLeftEyeImage" Width="1024" Height="1536" Stretch="Fill"
-                           RenderTransformOrigin="0.457,0.148">
-                    <Image.Clip><EllipseGeometry Center="468,227" RadiusX="17" RadiusY="11" /></Image.Clip>
-                    <Image.RenderTransform>
-                        <TransformGroup>
-                            <ScaleTransform x:Name="FullBodyLeftEyeBlink" ScaleY="1" />
-                            <TranslateTransform x:Name="FullBodyLeftEyeShift" />
-                        </TransformGroup>
-                    </Image.RenderTransform>
-                    </Image>
-                    <Image x:Name="FullBodyRightEyeImage" Width="1024" Height="1536" Stretch="Fill"
-                           RenderTransformOrigin="0.537,0.145">
-                    <Image.Clip><EllipseGeometry Center="550,223" RadiusX="17" RadiusY="11" /></Image.Clip>
-                    <Image.RenderTransform>
-                        <TransformGroup>
-                            <ScaleTransform x:Name="FullBodyRightEyeBlink" ScaleY="1" />
-                            <TranslateTransform x:Name="FullBodyRightEyeShift" />
-                        </TransformGroup>
-                    </Image.RenderTransform>
-                    </Image>
-                    <Image x:Name="FullBodyMouthImage" Width="1024" Height="1536" Stretch="Fill"
-                           RenderTransformOrigin="0.5,0.182">
-                    <Image.Clip><RectangleGeometry Rect="490,267,44,25" RadiusX="10" RadiusY="10" /></Image.Clip>
-                    <Image.RenderTransform>
-                        <ScaleTransform x:Name="FullBodyMouthScale" ScaleX="1" ScaleY="1" />
-                    </Image.RenderTransform>
-                    </Image>
-                    <Image x:Name="FullBodyPonytailImage" Width="1024" Height="1536" Stretch="Fill"
-                           RenderTransformOrigin="0.56,0.08">
-                    <Image.Clip>
-                        <PathGeometry Figures="M500,22 C615,-8 694,42 678,128 C732,178 764,242 800,324 C833,400 805,498 710,558 C653,549 650,493 692,438 C690,374 636,320 592,260 C546,203 520,116 500,22 Z" />
-                    </Image.Clip>
-                    <Image.RenderTransform>
-                        <TransformGroup>
-                            <RotateTransform x:Name="FullBodyPonytailPhysics" />
-                            <TranslateTransform x:Name="FullBodyPonytailShift" />
-                        </TransformGroup>
-                    </Image.RenderTransform>
+                    <Image x:Name="MouthLowerImage" Stretch="Fill"
+                           RenderTransformOrigin="0.5,0.5">
+                        <Image.Clip>
+                            <RectangleGeometry Rect="0,27,76,27" />
+                        </Image.Clip>
+                        <Image.RenderTransform>
+                            <TranslateTransform x:Name="MouthLowerShift" />
+                        </Image.RenderTransform>
                     </Image>
                 </Grid>
 
-                <!-- Point gestures use dedicated whole-body poses. They briefly
-                     replace the neutral layered rig because their shifted anatomy
-                     needs different eye, mouth, and ponytail masks. -->
-                <Image x:Name="FullBodyPoseImage" Width="1024" Height="1536" Stretch="Fill"
-                       Visibility="Collapsed" IsHitTestVisible="False" />
+                <!-- Blush is the only symbolic overlay retained. It is subtle
+                     and used only for genuine shy/happy facial states. -->
+                <Ellipse x:Name="ViewerLeftCheek" Width="70" Height="22"
+                         Margin="388,550,0,0" HorizontalAlignment="Left" VerticalAlignment="Top"
+                         Opacity="0" IsHitTestVisible="False">
+                    <Ellipse.Fill>
+                        <RadialGradientBrush>
+                            <GradientStop Color="#A8F07E8D" Offset="0" />
+                            <GradientStop Color="#48E87588" Offset="0.52" />
+                            <GradientStop Color="#00E87588" Offset="1" />
+                        </RadialGradientBrush>
+                    </Ellipse.Fill>
+                    <Ellipse.Effect><BlurEffect Radius="5" /></Ellipse.Effect>
+                </Ellipse>
+                <Ellipse x:Name="ViewerRightCheek" Width="70" Height="22"
+                         Margin="566,535,0,0" HorizontalAlignment="Left" VerticalAlignment="Top"
+                         Opacity="0" IsHitTestVisible="False">
+                    <Ellipse.Fill>
+                        <RadialGradientBrush>
+                            <GradientStop Color="#A8F07E8D" Offset="0" />
+                            <GradientStop Color="#48E87588" Offset="0.52" />
+                            <GradientStop Color="#00E87588" Offset="1" />
+                        </RadialGradientBrush>
+                    </Ellipse.Fill>
+                    <Ellipse.Effect><BlurEffect Radius="5" /></Ellipse.Effect>
+                </Ellipse>
             </Grid>
         </Viewbox>
 
-        <Border x:Name="SpeechBubble"
-                Visibility="Collapsed"
-                MaxWidth="360"
-                Padding="13,9"
-                Margin="12,2"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Top"
-                Background="#EB0B1724"
-                BorderBrush="#A968E5FF"
-                BorderThickness="1"
-                CornerRadius="15"
+        <Border x:Name="SpeechBubble" Visibility="Collapsed" MaxWidth="430"
+                Padding="14,9" Margin="16,2" HorizontalAlignment="Center"
+                VerticalAlignment="Top" Background="#EE0B1724"
+                BorderBrush="#B868E5FF" BorderThickness="1" CornerRadius="15"
                 IsHitTestVisible="False">
             <Border.Effect>
                 <DropShadowEffect Color="#21000000" BlurRadius="12" ShadowDepth="2" Opacity="0.8" />
@@ -229,7 +144,7 @@
 
     <Window.Triggers>
         <EventTrigger RoutedEvent="FrameworkElement.Loaded">
-            <BeginStoryboard Storyboard="{StaticResource IdleFloat}" />
+            <BeginStoryboard Storyboard="{StaticResource IdleMotion}" />
         </EventTrigger>
     </Window.Triggers>
 </Window>

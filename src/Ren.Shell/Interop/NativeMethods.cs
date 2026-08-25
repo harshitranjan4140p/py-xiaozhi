@@ -11,10 +11,14 @@ internal static class NativeMethods
     public const int WsExLayered = 0x00080000;
     public const uint WdaNone = 0x00000000;
     public const uint WdaExcludeFromCapture = 0x00000011;
-    public const int HotkeyId = 0x52454E;
+    // RegisterHotKey application IDs must stay in the 0x0000-0xBFFF range.
+    public const int HotkeyId = 0x5245;
+    public const int VisibilityHotkeyId = HotkeyId + 1;
     public const uint ModWin = 0x0008;
     public const uint ModShift = 0x0004;
+    public const uint ModNoRepeat = 0x4000;
     public const uint VkR = 0x52;
+    public const uint VkF10 = 0x79;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect

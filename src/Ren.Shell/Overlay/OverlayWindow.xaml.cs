@@ -44,6 +44,27 @@ public partial class OverlayWindow : Window
 
             switch (shape)
             {
+                case "circle":
+                case "ellipse":
+                    var ellipse = new Ellipse
+                    {
+                        Width = width,
+                        Height = height,
+                        Stroke = brush,
+                        StrokeThickness = 4,
+                        Fill = MediaBrushes.Transparent,
+                        Effect = new System.Windows.Media.Effects.DropShadowEffect
+                        {
+                            Color = Colors.DeepSkyBlue,
+                            BlurRadius = 18,
+                            ShadowDepth = 0,
+                            Opacity = 0.9,
+                        },
+                    };
+                    Canvas.SetLeft(ellipse, x);
+                    Canvas.SetTop(ellipse, y);
+                    Surface.Children.Add(ellipse);
+                    break;
                 case "underline":
                     AddLine(x, y + height, x + width, y + height, brush, 5);
                     break;
@@ -106,7 +127,9 @@ public partial class OverlayWindow : Window
         NativeMethods.SetWindowLong(hwnd, NativeMethods.GwlExStyle,
             style | NativeMethods.WsExTransparent | NativeMethods.WsExNoActivate |
             NativeMethods.WsExToolWindow | NativeMethods.WsExLayered);
-        NativeMethods.SetWindowDisplayAffinity(hwnd, NativeMethods.WdaExcludeFromCapture);
+        // Annotations are part of Ren's visible explanation and should also be
+        // visible in ordinary screen recordings and screen shares.
+        NativeMethods.SetWindowDisplayAffinity(hwnd, NativeMethods.WdaNone);
     }
 
     private void SystemParametersChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

@@ -23,6 +23,18 @@ references expire whenever the page changes.
 Changing `full_control` to `false` restores the guarded role separation and
 exact, expiring approvals for reversible/external tool classes.
 
+## Adult conversation mode
+
+Adult mode is a DPAPI-protected local preference for the current Windows user.
+The default profile records an 18+ self-attestation, stated age 19, and consent
+acknowledgement. The setting can be changed in Control Center > Experience.
+
+Adult mode is conversation-only. It is not read by `PermissionEngine`, cannot
+add tools, cannot bypass a model provider's policy, and does not authorize
+copyright infringement, DRM circumvention, credential access, destructive
+actions, exploitation, or non-consensual activity. XiaoZhi cloud memory remains
+off; the preference is not stored there.
+
 ## Sensitive context
 
 Full-autonomy mode does not apply Ren's configured sensitive-process blocklist.

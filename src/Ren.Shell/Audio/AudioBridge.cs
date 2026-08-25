@@ -60,14 +60,18 @@ public sealed class AudioBridge : IAsyncDisposable
     private long _framesCaptured;
     private long _framesSent;
     private long _framesReceived;
+    private readonly PlaybackVisemeAnalyzer _visemeAnalyzer = new();
+    private readonly object _playbackAnalysisLock = new();
 
     public event EventHandler<double>? PlaybackLevelChanged;
+    public event EventHandler<PlaybackVisemeEventArgs>? PlaybackVisemeChanged;
     public event EventHandler<double>? CaptureLevelChanged;
     public event EventHandler<AudioBridgeStatus>? DiagnosticsChanged;
     public event EventHandler<string>? ConnectionFaulted;
 
     public bool Running => _socket?.State == WebSocketState.Open;
     public bool SupportsRealtimeInterruption => Running && _aec?.Active == true;
+    public TimeSpan BufferedPlaybackDuration => _playback?.BufferedDuration ?? TimeSpan.Zero;
     public string PreferredInputName => _preferredInputName;
     public string PreferredOutputName => _preferredOutputName;
 
@@ -148,6 +152,10 @@ public sealed class AudioBridge : IAsyncDisposable
     {
         _playback?.ClearBuffer();
         PlaybackLevelChanged?.Invoke(this, 0);
+        PlaybackVisemeEventArgs reset;
+        lock (_playbackAnalysisLock)
+            reset = _visemeAnalyzer.Reset();
+        PlaybackVisemeChanged?.Invoke(this, reset);
     }
 
     public async Task StartAsync()
@@ -200,8 +208,13 @@ public sealed class AudioBridge : IAsyncDisposable
                     BufferDuration = TimeSpan.FromSeconds(4),
                     DiscardOnBufferOverflow = true,
                 };
-                _output = new WaveOutEvent { DeviceNumber = outputDevice.DeviceNumber };
-                _output.Init(_playback);
+                _output = new WaveOutEvent
+                {
+                    DeviceNumber = outputDevice.DeviceNumber,
+                    DesiredLatency = 120,
+                    NumberOfBuffers = 3,
+                };
+                _output.Init(new PlaybackTapWaveProvider(_playback, AnalyzeRenderedAudio));
                 _output.Play();
 
                 _input = new WaveInEvent
@@ -291,6 +304,10 @@ public sealed class AudioBridge : IAsyncDisposable
         _session = null;
         _stopping = false;
         PlaybackLevelChanged?.Invoke(this, 0);
+        PlaybackVisemeEventArgs reset;
+        lock (_playbackAnalysisLock)
+            reset = _visemeAnalyzer.Reset();
+        PlaybackVisemeChanged?.Invoke(this, reset);
         CaptureLevelChanged?.Invoke(this, 0);
         NotifyDiagnostics();
     }
@@ -372,8 +389,6 @@ public sealed class AudioBridge : IAsyncDisposable
                 var frame = stream.ToArray();
                 var samples = _decoder!.Decode(frame.AsSpan(), pcm.AsSpan(), pcm.Length, false);
                 Interlocked.Increment(ref _framesReceived);
-                PlaybackLevelChanged?.Invoke(this, PlaybackLevel(pcm.AsSpan(0, samples)));
-                _aec?.FeedSpeakerReference(pcm.AsSpan(0, samples));
                 var bytes = new byte[samples * 2];
                 Buffer.BlockCopy(pcm, 0, bytes, 0, bytes.Length);
                 _playback?.AddSamples(bytes, 0, bytes.Length);
@@ -381,6 +396,23 @@ public sealed class AudioBridge : IAsyncDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (Exception exc) { ReportFault($"Audio playback stopped: {FriendlyError(exc)}"); }
+    }
+
+    private void AnalyzeRenderedAudio(short[] samples)
+    {
+        if (_stopping || samples.Length == 0)
+            return;
+        PlaybackVisemeEventArgs viseme;
+        lock (_playbackAnalysisLock)
+            viseme = _visemeAnalyzer.Analyze(samples, OutputRate);
+        PlaybackLevelChanged?.Invoke(this, PlaybackLevel(samples));
+        PlaybackVisemeChanged?.Invoke(this, viseme);
+
+        // WebRTC APM accepts complete 10 ms frames. WaveOut normally requests
+        // 40 ms with the latency settings above, but trim defensively.
+        var referenceSamples = samples.Length - samples.Length % (OutputRate / 100);
+        if (referenceSamples > 0)
+            _aec?.FeedSpeakerReference(samples.AsSpan(0, referenceSamples));
     }
 
     private void ReportFault(string message)

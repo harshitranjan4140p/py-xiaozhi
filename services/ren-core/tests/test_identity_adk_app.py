@@ -43,6 +43,30 @@ def test_health_endpoint_without_external_pairing(tmp_path: Path) -> None:
         body = response.json()
         assert body["status"] == "ok"
         assert set(body["agents"]) == {"presence", "operator"}
+        assert body["experience"]["adult_mode"]["enabled"] is True
+        assert body["experience"]["adult_mode"]["stated_age"] == 19
+
+
+def test_adult_mode_api_is_local_and_conversation_only(tmp_path: Path) -> None:
+    settings = Settings(data_dir=tmp_path)
+    with TestClient(create_app(settings)) as client:
+        current = client.get("/api/v1/preferences")
+        assert current.status_code == 200
+        assert current.json()["adult_mode"]["scope"] == "conversation-only"
+        assert current.json()["future_local_model"]["active"] is False
+
+        updated = client.put(
+            "/api/v1/preferences/adult-mode",
+            json={
+                "enabled": False,
+                "age_attested_18_plus": True,
+                "stated_age": 19,
+                "consent_accepted": True,
+            },
+        )
+        assert updated.status_code == 200
+        assert updated.json()["adult_mode"]["enabled"] is False
+        assert updated.json()["adult_mode"]["changes_tool_permissions"] is False
 
 
 def test_prepare_shutdown_is_idempotent(tmp_path: Path) -> None:
@@ -56,3 +80,29 @@ def test_prepare_shutdown_is_idempotent(tmp_path: Path) -> None:
         assert first.json()["already_prepared"] is False
         assert second.status_code == 200
         assert second.json()["already_prepared"] is True
+
+
+def test_paused_core_is_reactivated_for_a_new_shell(tmp_path: Path) -> None:
+    settings = Settings(data_dir=tmp_path)
+    with TestClient(create_app(settings)) as client:
+        before = client.get("/health")
+        assert before.json()["runtime"]["active"] is True
+
+        stopped = client.post("/api/v1/runtime/prepare-shutdown")
+        assert stopped.status_code == 200
+        assert client.get("/health").json()["runtime"]["active"] is False
+
+        resumed = client.post("/api/v1/runtime/ensure-active")
+        assert resumed.status_code == 200
+        assert resumed.json() == {
+            "active": True,
+            "reactivated": True,
+            "errors": [],
+        }
+        assert client.get("/health").json()["runtime"]["active"] is True
+
+        # A subsequent Shell launch is an idempotent no-op, not a second set
+        # of background workers.
+        again = client.post("/api/v1/runtime/ensure-active")
+        assert again.status_code == 200
+        assert again.json()["reactivated"] is False

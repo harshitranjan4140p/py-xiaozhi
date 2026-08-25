@@ -1,0 +1,51 @@
+{
+  "version": 5,
+  "canvas": {
+    "width": 1024,
+    "height": 1536
+  },
+  "source": "ren-halfbody-master.png",
+  "renderer": "native-wpf-connected-deformation-mesh",
+  "mouth_anchor": {
+    "x": 497,
+    "y": 609,
+    "box_width": 76,
+    "box_height": 54,
+    "split_y": 27
+  },
+  "parts": {
+    "base": {
+      "file": "base-mouthless.png",
+      "width": 1024,
+      "height": 1536
+    },
+    "mouth": {
+      "file": "mouth-neutral.png",
+      "width": 76,
+      "height": 54
+    }
+  },
+  "runtime_guarantees": {
+    "moving_portrait_cutouts": false,
+    "connected_portrait_mesh": true,
+    "cursor_eye_uv_warp": true,
+    "intentional_gaze_hold": true,
+    "frame_synchronized_motion": true,
+    "procedural_blinking": true,
+    "expression_brow_deformation": true,
+    "left_to_right_wind_field": true,
+    "spring_damped_gusts": true,
+    "independent_secondary_springs": [
+      "outer_hair",
+      "ponytail",
+      "earrings",
+      "sleeve_ornaments"
+    ],
+    "speaking_mesh_motion": true,
+    "alternate_mouth_artwork": false,
+    "continuous_pcm_deformation": true,
+    "continuous_viseme_blending": true,
+    "symbolic_reaction_glyphs": false,
+    "recordable": true
+  }
+}

@@ -26,6 +26,7 @@ from .models import (
     PermissionClass,
 )
 from .permissions import PermissionEngine
+from .preferences import PreferenceStore
 from .research import WebResearchService
 from .timers import TimerService
 from .models import TimerCreate
@@ -74,12 +75,14 @@ class RenToolRouter:
         permissions: PermissionEngine,
         browser_profile_dir: Path,
         workspace_root: Path | None = None,
+        preferences: PreferenceStore | None = None,
     ) -> None:
         self.jobs = jobs
         self.memory = memory
         self.timers = timers
         self.events = events
         self.permissions = permissions
+        self.preferences = preferences
         self.browser = BrowserController(browser_profile_dir)
         self.research = WebResearchService()
         self.workspace = WorkspaceService(
@@ -87,8 +90,15 @@ class RenToolRouter:
         )
         self._vision: dict[AgentRole, dict[str, str]] = {}
         self._handlers: dict[str, ToolHandler] = {
+            "ren.context.query": self._context_query,
+            "ren.preferences.status": self._preferences_status,
             "ren.memory.context": self._memory_context,
             "ren.memory.propose": self._memory_propose,
+            "ren.memory.history": self._memory_history,
+            "ren.memory.restore": self._memory_restore,
+            "ren.memory.feedback": self._memory_feedback,
+            "ren.memory.profile": self._memory_profile,
+            "ren.memory.timeline": self._memory_timeline,
             "ren.memory.statistics": self._memory_statistics,
             "ren.memory.promote": self._memory_promote,
             "ren.memory.consolidate": self._memory_consolidate,
@@ -113,7 +123,10 @@ class RenToolRouter:
             "ren.avatar.move": self._avatar_action,
             "ren.avatar.point": self._avatar_action,
             "ren.avatar.look": self._avatar_action,
+            "ren.avatar.act": self._avatar_action,
             "ren.avatar.reset": self._avatar_action,
+            "ren.avatar.hide": self._avatar_action,
+            "ren.avatar.return": self._avatar_action,
             "ren.avatar.bubble": self._avatar_action,
             "ren.screen.context": self._screen_context,
             "ren.screen.inspect": self._screen_inspect,
@@ -174,8 +187,15 @@ class RenToolRouter:
 
     async def list_tools(self, role: AgentRole) -> list[dict[str, Any]]:
         presence = {
+            "ren.context.query",
+            "ren.preferences.status",
             "ren.memory.context",
             "ren.memory.propose",
+            "ren.memory.history",
+            "ren.memory.restore",
+            "ren.memory.feedback",
+            "ren.memory.profile",
+            "ren.memory.timeline",
             "ren.memory.statistics",
             "ren.memory.promote",
             "ren.memory.forget",
@@ -193,7 +213,10 @@ class RenToolRouter:
             "ren.avatar.move",
             "ren.avatar.point",
             "ren.avatar.look",
+            "ren.avatar.act",
             "ren.avatar.reset",
+            "ren.avatar.hide",
+            "ren.avatar.return",
             "ren.avatar.bubble",
             "ren.screen.context",
             "ren.screen.analyze",
@@ -202,8 +225,15 @@ class RenToolRouter:
             "ren.notification.show",
         }
         operator = {
+            "ren.context.query",
+            "ren.preferences.status",
             "ren.memory.context",
             "ren.memory.propose",
+            "ren.memory.history",
+            "ren.memory.restore",
+            "ren.memory.feedback",
+            "ren.memory.profile",
+            "ren.memory.timeline",
             "ren.memory.statistics",
             "ren.memory.promote",
             "ren.memory.consolidate",
@@ -248,7 +278,10 @@ class RenToolRouter:
             "ren.avatar.move",
             "ren.avatar.point",
             "ren.avatar.look",
+            "ren.avatar.act",
             "ren.avatar.reset",
+            "ren.avatar.hide",
+            "ren.avatar.return",
             "ren.avatar.bubble",
             "ren.browser.navigate",
             "ren.browser.snapshot",
@@ -301,15 +334,97 @@ class RenToolRouter:
     async def close(self) -> None:
         await self.browser.close()
 
+    async def _context_query(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        """Scout-style bounded context provider over durable local sources."""
+
+        query = str(args.get("query", "")).strip()
+        source = str(args.get("source", "auto")).strip().lower()
+        if source not in {"auto", "memory", "work"}:
+            raise ValueError("source must be auto, memory, or work")
+        limit = max(1, min(int(args.get("limit", 8)), 16))
+        providers: dict[str, Any] = {}
+        if source in {"auto", "memory"}:
+            providers["memory"] = await self.memory.context(
+                query,
+                limit=limit,
+                max_chars=int(args.get("max_chars", 12000)),
+            )
+        if source in {"auto", "work"}:
+            jobs = await self.jobs.list(limit=50)
+            terms = {
+                token.casefold()
+                for token in query.split()
+                if len(token) >= 3
+            }
+
+            def work_score(job: Any) -> tuple[int, int, Any]:
+                text = f"{job.goal} {job.progress}".casefold()
+                overlap = sum(1 for term in terms if term in text)
+                active = int(
+                    job.state
+                    not in {
+                        JobState.COMPLETED,
+                        JobState.FAILED,
+                        JobState.CANCELLED,
+                    }
+                )
+                return active, overlap, job.updated_at
+
+            relevant_jobs = sorted(jobs, key=work_score, reverse=True)
+            if terms and any(work_score(job)[1] for job in relevant_jobs):
+                relevant_jobs = [
+                    job for job in relevant_jobs if work_score(job)[1] or work_score(job)[0]
+                ]
+            providers["work"] = {
+                "durable": True,
+                "items": [
+                    {
+                        "id": job.id,
+                        "goal": job.goal,
+                        "state": job.state.value,
+                        "progress": job.progress,
+                        "result": job.result,
+                        "error": job.error,
+                        "updated_at": job.updated_at.isoformat(),
+                    }
+                    for job in relevant_jobs[: max(2, min(limit, 8))]
+                ],
+            }
+        return {
+            "query": query,
+            "provider_model": "bounded-local-context-v1",
+            "providers": providers,
+            "instructions": "Use only relevant items; distinguish stored facts from job state.",
+        }
+
+    async def _preferences_status(
+        self, role: AgentRole, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        if self.preferences is None:
+            return {
+                "adult_mode": {
+                    "enabled": False,
+                    "scope": "conversation-only",
+                    "changes_tool_permissions": False,
+                    "detail": "Local preference store is unavailable",
+                }
+            }
+        return self.preferences.status()
+
     async def _memory_context(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
-        return await self.memory.context(str(args.get("query", "")), int(args.get("limit", 6)))
+        return await self.memory.context(
+            str(args.get("query", "")),
+            int(args.get("limit", 6)),
+            max_chars=int(args.get("max_chars", 12000)),
+        )
 
     async def _memory_propose(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
         sensitivity = int(args.get("sensitivity", 0))
         confirmed = self.permissions.full_control or (
             bool(args.get("confirmed", False)) and sensitivity == 0
         )
-        memory = await self.memory.add(
+        evidence = [str(value) for value in args.get("evidence", [])]
+        memory = await self.memory.remember(
             MemoryCreate(
                 kind=MemoryKind(str(args.get("kind", "semantic"))),
                 title=str(args["title"]),
@@ -329,14 +444,62 @@ class RenToolRouter:
                     if args.get("importance") is not None
                     else None
                 ),
+                metadata={
+                    "source_urls": [str(value) for value in args.get("source_urls", [])],
+                },
             ),
             actor=role.value,
+            memory_key=str(args.get("memory_key") or "") or None,
+            subject=str(args.get("subject") or "user"),
+            replaces_memory_id=str(args.get("replaces_memory_id") or "") or None,
+            evidence=evidence,
         )
         if not memory.confirmed:
             await self.events.broadcast(
                 {"type": "memory.proposed", "payload": memory.model_dump(mode="json")}
             )
         return {"memory_id": memory.id, "state": "saved" if memory.confirmed else "awaiting_user_confirmation"}
+
+    async def _memory_history(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        memory_id = str(args["memory_id"])
+        if await self.memory.get(memory_id) is None:
+            raise KeyError(memory_id)
+        return {
+            "memory_id": memory_id,
+            "revisions": await self.memory.history(memory_id),
+            "lineage": await self.memory.lineage(memory_id),
+        }
+
+    async def _memory_restore(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if not bool(args.get("user_requested", False)):
+            raise PermissionError("memory restoration requires an explicit user request")
+        restored = await self.memory.restore(
+            str(args["memory_id"]),
+            int(args["revision_id"]),
+            actor=role.value,
+            reason=str(args.get("reason", "")),
+        )
+        return restored.model_dump(mode="json")
+
+    async def _memory_feedback(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        correction = str(args.get("correction") or "").strip() or None
+        if correction and not bool(args.get("correction_confirmed", False)):
+            raise PermissionError("a correction must be explicitly confirmed by the user")
+        return await self.memory.feedback(
+            str(args["memory_id"]),
+            helpful=bool(args.get("helpful", True)),
+            actor=role.value,
+            note=str(args.get("note", "")),
+            correction=correction,
+        )
+
+    async def _memory_profile(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        return await self.memory.profile(int(args.get("limit", 50)))
+
+    async def _memory_timeline(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        return await self.memory.timeline(
+            str(args.get("query", "")), limit=int(args.get("limit", 30))
+        )
 
     async def _memory_statistics(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
         return await self.memory.statistics()
@@ -763,8 +926,15 @@ class RenToolRouter:
         string = {"type": "string"}
         job_id = {"type": "string", "description": "Ren background job identifier"}
         schemas = [
-            _tool("ren.memory.context", "Recall relevant durable memories before responding.", {"query": string, "limit": {"type": "integer", "minimum": 1, "maximum": 12}}, ["query"]),
-            _tool("ren.memory.propose", "Save a justified memory into Ren's three-tier store. Use long only for genuinely durable facts.", {"kind": {"type": "string", "enum": [kind.value for kind in MemoryKind]}, "tier": {"type": "string", "enum": [tier.value for tier in MemoryTier]}, "title": string, "content": string, "confidence": {"type": "number", "minimum": 0, "maximum": 1}, "importance": {"type": "number", "minimum": 0, "maximum": 1}, "sensitivity": {"type": "integer", "minimum": 0, "maximum": 3}, "tags": {"type": "array", "items": string}, "confirmed": {"type": "boolean"}}, ["kind", "title", "content"]),
+            _tool("ren.context.query", "Query a bounded local context packet. Auto combines structured personal memory with durable active/recent work; use this before answering about prior decisions, preferences, people, projects, or unfinished work.", {"query": string, "source": {"type": "string", "enum": ["auto", "memory", "work"], "default": "auto"}, "limit": {"type": "integer", "minimum": 1, "maximum": 16}, "max_chars": {"type": "integer", "minimum": 2000, "maximum": 30000}}, ["query"]),
+            _tool("ren.preferences.status", "Read the user's local adult-conversation preference and future local-model readiness. Adult mode never changes tool permissions.", {}),
+            _tool("ren.memory.context", "Recall a bounded, ranked packet from profile, knowledge, episode, procedure, and commitment views across short, medium, and long retention.", {"query": string, "limit": {"type": "integer", "minimum": 1, "maximum": 12}, "max_chars": {"type": "integer", "minimum": 2000, "maximum": 30000}}, ["query"]),
+            _tool("ren.memory.propose", "Save or reinforce a justified structured memory. Give stable facts a subject and memory_key; a new value in the same slot safely supersedes the old version without deletion.", {"kind": {"type": "string", "enum": [kind.value for kind in MemoryKind]}, "tier": {"type": "string", "enum": [tier.value for tier in MemoryTier]}, "title": string, "content": string, "subject": string, "memory_key": string, "replaces_memory_id": string, "evidence": {"type": "array", "items": string}, "source_urls": {"type": "array", "items": string}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}, "importance": {"type": "number", "minimum": 0, "maximum": 1}, "sensitivity": {"type": "integer", "minimum": 0, "maximum": 3}, "tags": {"type": "array", "items": string}, "confirmed": {"type": "boolean"}}, ["kind", "title", "content"]),
+            _tool("ren.memory.history", "Inspect the append-only revisions and supersession lineage for one memory.", {"memory_id": string}, ["memory_id"]),
+            _tool("ren.memory.restore", "Restore a selected historical revision without deleting newer history. Use only after the user explicitly asks.", {"memory_id": string, "revision_id": {"type": "integer", "minimum": 1}, "reason": string, "user_requested": {"type": "boolean", "default": False}}, ["memory_id", "revision_id", "user_requested"]),
+            _tool("ren.memory.feedback", "Record whether a recalled memory helped. An optional correction creates a versioned replacement and requires explicit user confirmation.", {"memory_id": string, "helpful": {"type": "boolean"}, "note": string, "correction": string, "correction_confirmed": {"type": "boolean", "default": False}}, ["memory_id", "helpful"]),
+            _tool("ren.memory.profile", "Read Ren's durable profile view: identity facts, relationships, preferences, and boundaries.", {"limit": {"type": "integer", "minimum": 1, "maximum": 100}}),
+            _tool("ren.memory.timeline", "Read recent episodic memories and commitments in time order, optionally filtered by a topic.", {"query": string, "limit": {"type": "integer", "minimum": 1, "maximum": 100}}),
             _tool("ren.memory.statistics", "Inspect counts and health of Ren's short, medium, and long-term memory tiers.", {}),
             _tool("ren.memory.promote", "Promote a confirmed memory to a longer retention tier without deleting its history.", {"memory_id": string, "target_tier": {"type": "string", "enum": ["medium", "long"]}, "reason": string}, ["memory_id", "target_tier"]),
             _tool("ren.memory.consolidate", "Conservatively consolidate duplicate short/medium memories and promote repeatedly useful records. Confirmed long-term memories are protected.", {"dry_run": {"type": "boolean", "default": False}, "session_id": string}),
@@ -784,17 +954,20 @@ class RenToolRouter:
             _tool("ren.jobs.request_approval", "Pause a job and request exact user approval for an action.", {"job_id": job_id, "tool_name": string, "arguments": {"type": "object"}, "permission_class": {"type": "string", "enum": [value.value for value in PermissionClass]}, "reason": string, "target_process": string, "target_window": string}, ["job_id", "tool_name", "reason"]),
             _tool("ren.jobs.complete", "Finish and verify an Operator job.", {"job_id": job_id, "summary": string, "result": {"type": "object"}}, ["job_id", "summary"]),
             _tool("ren.jobs.fail", "Finish an Operator job as failed with a clear reason.", {"job_id": job_id, "error": string}, ["job_id", "error"]),
-            _tool("ren.overlay.show", "Draw a temporary visual annotation without altering the target app.", {"action": {"type": "string", "enum": ["show"]}, "shape": {"type": "string", "enum": ["rectangle", "arrow", "underline", "label", "spotlight"]}, "x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number"}, "height": {"type": "number"}, "label": string, "color": string, "ttl_seconds": {"type": "integer"}, "dim_background": {"type": "boolean"}}, ["action", "shape"]),
+            _tool("ren.overlay.show", "Draw a temporary circle, box, arrow, underline, label, or spotlight across the full multi-monitor desktop without altering the target app.", {"action": {"type": "string", "enum": ["show"]}, "shape": {"type": "string", "enum": ["rectangle", "circle", "arrow", "underline", "label", "spotlight"]}, "x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number"}, "height": {"type": "number"}, "label": string, "color": string, "ttl_seconds": {"type": "integer"}, "dim_background": {"type": "boolean"}}, ["action", "shape"]),
             _tool("ren.overlay.clear", "Clear all Ren overlays.", {}),
-            _tool("ren.avatar.move", "Move Ren's visible avatar to a screen position.", {"x": {"type": "number"}, "y": {"type": "number"}, "duration_seconds": {"type": "number", "minimum": 0.1, "maximum": 3}, "message": string}, ["x", "y"]),
-            _tool("ren.avatar.point", "Move beside a screen region, draw a visible box, point at it, then return. Set highlight false only when the user explicitly wants no box.", {"x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number", "minimum": 0}, "height": {"type": "number", "minimum": 0}, "label": string, "ttl_seconds": {"type": "integer", "minimum": 1, "maximum": 20}, "highlight": {"type": "boolean", "default": True}}, ["x", "y"]),
-            _tool("ren.avatar.look", "Turn Ren's attention toward a screen point.", {"x": {"type": "number"}, "y": {"type": "number"}}, ["x", "y"]),
-            _tool("ren.avatar.reset", "Return Ren to the user's saved home position.", {}),
+            _tool("ren.avatar.move", "Compatibility tool for Ren's fixed half-body avatar. It keeps Ren at the bottom-right and may show the supplied message; use annotations for spatial guidance.", {"x": {"type": "number"}, "y": {"type": "number"}, "duration_seconds": {"type": "number", "minimum": 0.1, "maximum": 3}, "message": string}, ["x", "y"]),
+            _tool("ren.avatar.point", "Keep Ren fixed, turn both eyes and a restrained whole-portrait attention tilt toward a global multi-monitor screen region using seam-safe mesh deformation, and draw a visible circle or box around it.", {"x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number", "minimum": 0}, "height": {"type": "number", "minimum": 0}, "label": string, "shape": {"type": "string", "enum": ["rectangle", "circle"], "default": "rectangle"}, "ttl_seconds": {"type": "integer", "minimum": 1, "maximum": 20}, "highlight": {"type": "boolean", "default": True}}, ["x", "y"]),
+            _tool("ren.avatar.look", "Turn both of Ren's eyes and her restrained whole-portrait attention tilt toward a screen point using one connected texture mesh with no cut facial layers.", {"x": {"type": "number"}, "y": {"type": "number"}}, ["x", "y"]),
+            _tool("ren.avatar.act", "Continuously deform Ren's one painted mouth for a contextual expression, blush, cheek-puff deformation, or subtle portrait tilt. It never swaps facial artwork, renders emoji glyphs, walks, jumps, or drags across the desktop.", {"action": {"type": "string", "enum": ["idle", "wave", "think", "nod", "celebrate", "explain", "surprised", "shy", "frustrated", "confused", "happy", "hide", "return"]}, "x": {"type": "number"}, "y": {"type": "number"}, "message": string}, ["action"]),
+            _tool("ren.avatar.reset", "Restore Ren's fixed bottom-right half-body position.", {}),
+            _tool("ren.avatar.hide", "Hide Ren's portrait while voice remains available.", {}),
+            _tool("ren.avatar.return", "Show Ren again at the fixed bottom-right position.", {}),
             _tool("ren.avatar.bubble", "Show a short temporary message above Ren without speaking.", {"text": string, "ttl_seconds": {"type": "integer", "minimum": 1, "maximum": 30}}, ["text"]),
             _tool("ren.screen.context", "Read metadata for the foreground app and window.", {"include_elements": {"type": "boolean"}}),
             _tool("ren.screen.inspect", "Find semantic UI Automation elements in the approved foreground window.", {"query": string, "control_type": string, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, ["query"]),
             _tool("ren.screen.analyze", "Analyze the complete combined multi-monitor virtual desktop by default, or a specifically requested foreground/primary view. Capture metadata includes the global origin and coordinate scale needed for overlays and avatar movement. Falls back to semantic UI context.", {"question": string, "display": {"type": "string", "enum": ["foreground", "primary", "virtual"], "default": "virtual"}}, ["question"]),
-            _tool("ren.apps.open", "Open an application immediately under Ren's active autonomy policy.", {"job_id": job_id, "application": string, "process": string}, ["job_id", "application"]),
+            _tool("ren.apps.open", "Open a Windows application immediately under Ren's active autonomy policy. Natural aliases include Brave, Notepad, Calculator, Task Manager, Explorer, Settings, Terminal, and PowerShell.", {"job_id": job_id, "application": string, "process": string}, ["job_id", "application"]),
             _tool("ren.input.click", "Invoke or click a previously observed stable UI target immediately under the active autonomy policy.", {"job_id": job_id, "target_id": string, "process": string, "window": string}, ["job_id", "target_id"]),
             _tool("ren.input.type", "Set text in a previously observed input target immediately under the active autonomy policy.", {"job_id": job_id, "target_id": string, "text": string, "process": string, "window": string}, ["job_id", "target_id", "text"]),
             _tool("ren.input.move", "Move the real Windows pointer smoothly to global virtual-desktop coordinates without clicking.", {"job_id": job_id, "x": {"type": "integer"}, "y": {"type": "integer"}, "duration_ms": {"type": "integer", "minimum": 0, "maximum": 2500}}, ["job_id", "x", "y"]),

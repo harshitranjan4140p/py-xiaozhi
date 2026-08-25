@@ -40,6 +40,20 @@ class PermissionSettings:
 
 
 @dataclass(slots=True)
+class AdultModeSettings:
+    """Local defaults for the user-controlled mature-conversation preference.
+
+    This preference changes conversational tone/content only. It is deliberately
+    separate from the permissions engine and cannot grant additional tools.
+    """
+
+    enabled: bool = True
+    age_attested_18_plus: bool = True
+    stated_age: int = 19
+    consent_accepted: bool = True
+
+
+@dataclass(slots=True)
 class Settings:
     data_dir: Path = field(default_factory=default_data_dir)
     host: str = "127.0.0.1"
@@ -51,6 +65,7 @@ class Settings:
     screen_mode: str = "context"
     xiaozhi: XiaoZhiSettings = field(default_factory=XiaoZhiSettings)
     permissions: PermissionSettings = field(default_factory=PermissionSettings)
+    adult_mode: AdultModeSettings = field(default_factory=AdultModeSettings)
 
     @property
     def database_path(self) -> Path:
@@ -74,6 +89,7 @@ def load_settings(path: Path | None = None) -> Settings:
         app = data.get("app", {})
         xz = data.get("xiaozhi", {})
         permissions = data.get("permissions", {})
+        adult_mode = data.get("adult_mode", {})
         settings.host = str(app.get("api_host", settings.host))
         settings.port = int(app.get("api_port", settings.port))
         settings.language = str(app.get("language", settings.language))
@@ -107,6 +123,23 @@ def load_settings(path: Path | None = None) -> Settings:
                 str(value).lower()
                 for value in permissions.get(
                     "sensitive_processes", settings.permissions.sensitive_processes
+                )
+            ),
+        )
+        settings.adult_mode = AdultModeSettings(
+            enabled=bool(adult_mode.get("enabled", settings.adult_mode.enabled)),
+            age_attested_18_plus=bool(
+                adult_mode.get(
+                    "age_attested_18_plus",
+                    settings.adult_mode.age_attested_18_plus,
+                )
+            ),
+            stated_age=int(
+                adult_mode.get("stated_age", settings.adult_mode.stated_age)
+            ),
+            consent_accepted=bool(
+                adult_mode.get(
+                    "consent_accepted", settings.adult_mode.consent_accepted
                 )
             ),
         )

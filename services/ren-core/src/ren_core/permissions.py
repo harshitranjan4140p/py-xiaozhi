@@ -19,6 +19,7 @@ class PermissionEngine:
     READ_PREFIXES = (
         "ren.screen.",
         "ren.memory.",
+        "ren.preferences.",
         "ren.jobs.status",
         "ren.jobs.context",
         "ren.workspace.status",

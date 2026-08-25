@@ -1,0 +1,308 @@
+{
+  "version": 1,
+  "canvas": {
+    "width": 1024,
+    "height": 1536
+  },
+  "source": {
+    "image": "ren-final-canonical.png",
+    "decomposition": "shitagaki-lab/see-through",
+    "runtime": "native-wpf-layer-compositor"
+  },
+  "draw_order": [
+    "back-hair",
+    "neck",
+    "legwear-r",
+    "legwear-l",
+    "footwear-r",
+    "footwear-l",
+    "bottomwear",
+    "topwear",
+    "handwear-r",
+    "handwear-l",
+    "ears-r",
+    "ears-l",
+    "face",
+    "earwear",
+    "eyewhite-r",
+    "eyewhite-l",
+    "irides-r",
+    "irides-l",
+    "eyelash-r",
+    "eyelash-l",
+    "eyebrow-r",
+    "eyebrow-l",
+    "nose",
+    "mouth",
+    "front-hair",
+    "headwear"
+  ],
+  "parts": {
+    "back-hair": {
+      "file": "back-hair.png",
+      "bbox": [
+        293,
+        54,
+        777,
+        652
+      ]
+    },
+    "neck": {
+      "file": "neck.png",
+      "bbox": [
+        489,
+        236,
+        547,
+        315
+      ]
+    },
+    "legwear-r": {
+      "file": "legwear-r.png",
+      "bbox": [
+        383,
+        716,
+        512,
+        1293
+      ]
+    },
+    "legwear-l": {
+      "file": "legwear-l.png",
+      "bbox": [
+        512,
+        707,
+        662,
+        1305
+      ]
+    },
+    "footwear-r": {
+      "file": "footwear-r.png",
+      "bbox": [
+        336,
+        1243,
+        476,
+        1476
+      ]
+    },
+    "footwear-l": {
+      "file": "footwear-l.png",
+      "bbox": [
+        599,
+        1250,
+        693,
+        1503
+      ]
+    },
+    "bottomwear": {
+      "file": "bottomwear.png",
+      "bbox": [
+        323,
+        575,
+        707,
+        1233
+      ]
+    },
+    "topwear": {
+      "file": "topwear.png",
+      "bbox": [
+        376,
+        284,
+        631,
+        605
+      ]
+    },
+    "handwear-r": {
+      "file": "handwear-r.png",
+      "bbox": [
+        300,
+        327,
+        456,
+        845
+      ]
+    },
+    "handwear-l": {
+      "file": "handwear-l.png",
+      "bbox": [
+        577,
+        326,
+        699,
+        847
+      ]
+    },
+    "ears-r": {
+      "file": "ears-r.png",
+      "bbox": [
+        430,
+        201,
+        471,
+        253
+      ]
+    },
+    "ears-l": {
+      "file": "ears-l.png",
+      "bbox": [
+        550,
+        196,
+        583,
+        248
+      ]
+    },
+    "face": {
+      "file": "face.png",
+      "bbox": [
+        437,
+        123,
+        568,
+        291
+      ]
+    },
+    "earwear": {
+      "file": "earwear.png",
+      "bbox": [
+        449,
+        239,
+        577,
+        287
+      ]
+    },
+    "eyewhite-r": {
+      "file": "eyewhite-r.png",
+      "bbox": [
+        457,
+        214,
+        485,
+        229
+      ]
+    },
+    "eyewhite-l": {
+      "file": "eyewhite-l.png",
+      "bbox": [
+        518,
+        207,
+        548,
+        221
+      ]
+    },
+    "irides-r": {
+      "file": "irides-r.png",
+      "bbox": [
+        464,
+        206,
+        482,
+        228
+      ]
+    },
+    "irides-l": {
+      "file": "irides-l.png",
+      "bbox": [
+        523,
+        200,
+        542,
+        222
+      ]
+    },
+    "eyelash-r": {
+      "file": "eyelash-r.png",
+      "bbox": [
+        452,
+        210,
+        485,
+        229
+      ]
+    },
+    "eyelash-l": {
+      "file": "eyelash-l.png",
+      "bbox": [
+        519,
+        204,
+        554,
+        221
+      ]
+    },
+    "eyebrow-r": {
+      "file": "eyebrow-r.png",
+      "bbox": [
+        453,
+        195,
+        485,
+        203
+      ]
+    },
+    "eyebrow-l": {
+      "file": "eyebrow-l.png",
+      "bbox": [
+        512,
+        187,
+        548,
+        200
+      ]
+    },
+    "nose": {
+      "file": "nose.png",
+      "bbox": [
+        493,
+        231,
+        509,
+        252
+      ]
+    },
+    "mouth": {
+      "file": "mouth.png",
+      "bbox": [
+        491,
+        257,
+        519,
+        269
+      ]
+    },
+    "front-hair": {
+      "file": "front-hair.png",
+      "bbox": [
+        407,
+        97,
+        574,
+        331
+      ]
+    },
+    "headwear": {
+      "file": "headwear.png",
+      "bbox": [
+        423,
+        166,
+        441,
+        302
+      ]
+    }
+  },
+  "anchors": {
+    "face": [
+      437,
+      123,
+      568,
+      291
+    ],
+    "left_eye": [
+      518,
+      207,
+      548,
+      221
+    ],
+    "right_eye": [
+      457,
+      214,
+      485,
+      229
+    ],
+    "mouth": [
+      491,
+      257,
+      519,
+      269
+    ],
+    "neck": [
+      489,
+      236,
+      547,
+      315
+    ]
+  }
+}
