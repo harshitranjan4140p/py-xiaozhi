@@ -51,10 +51,12 @@ public sealed class EchoCancellationProcessor : IDisposable
 
     public void ProcessCapture(Span<short> samples)
     {
-        if (!Active || samples.Length % FrameSamples != 0)
+        if (samples.Length % FrameSamples != 0)
             return;
         lock (_sync)
         {
+            if (!Active)
+                return;
             var input = new short[FrameSamples];
             var output = new short[FrameSamples];
             for (var offset = 0; offset < samples.Length; offset += FrameSamples)
@@ -75,10 +77,12 @@ public sealed class EchoCancellationProcessor : IDisposable
 
     public void FeedSpeakerReference(ReadOnlySpan<short> samples)
     {
-        if (!Active || samples.Length % FrameSamples != 0)
+        if (samples.Length % FrameSamples != 0)
             return;
         lock (_sync)
         {
+            if (!Active)
+                return;
             var input = new short[FrameSamples];
             var output = new short[FrameSamples];
             for (var offset = 0; offset < samples.Length; offset += FrameSamples)
@@ -103,16 +107,22 @@ public sealed class EchoCancellationProcessor : IDisposable
 
     public void Dispose()
     {
-        Active = false;
-        if (_streamConfig != IntPtr.Zero)
+        // Destroy the native handles under the same lock the processing paths
+        // use, so an in-flight ProcessCapture/FeedSpeakerReference call can
+        // never race the destruction (native use-after-free).
+        lock (_sync)
         {
-            WebRTC_APM_DestroyStreamConfig(_streamConfig);
-            _streamConfig = IntPtr.Zero;
-        }
-        if (_handle != IntPtr.Zero)
-        {
-            WebRTC_APM_Destroy(_handle);
-            _handle = IntPtr.Zero;
+            Active = false;
+            if (_streamConfig != IntPtr.Zero)
+            {
+                WebRTC_APM_DestroyStreamConfig(_streamConfig);
+                _streamConfig = IntPtr.Zero;
+            }
+            if (_handle != IntPtr.Zero)
+            {
+                WebRTC_APM_Destroy(_handle);
+                _handle = IntPtr.Zero;
+            }
         }
     }
 

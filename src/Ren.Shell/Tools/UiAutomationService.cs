@@ -28,6 +28,44 @@ public sealed class UiAutomationService
         };
     }
 
+    public object ActivitySnapshot()
+    {
+        var foreground = Foreground();
+        var focusName = string.Empty;
+        var focusType = string.Empty;
+        var focusAutomationId = string.Empty;
+        try
+        {
+            var focused = AutomationElement.FocusedElement;
+            if (focused is not null && focused.Current.ProcessId == foreground.ProcessId)
+            {
+                focusName = focused.Current.Name ?? string.Empty;
+                focusType = focused.Current.ControlType?.ProgrammaticName
+                    .Replace("ControlType.", "") ?? "Unknown";
+                focusAutomationId = focused.Current.AutomationId ?? string.Empty;
+            }
+        }
+        catch (ElementNotAvailableException) { }
+        catch (InvalidOperationException) { }
+        catch (System.Runtime.InteropServices.COMException) { }
+        catch (UnauthorizedAccessException) { }
+        NativeMethods.GetCursorPos(out var cursor);
+        return new
+        {
+            observed_at = DateTimeOffset.UtcNow,
+            process = foreground.Process,
+            process_id = foreground.ProcessId,
+            window = foreground.Title,
+            focus = new
+            {
+                name = focusName,
+                control_type = focusType,
+                automation_id = focusAutomationId,
+            },
+            cursor = new { x = cursor.X, y = cursor.Y },
+        };
+    }
+
     public IReadOnlyList<object> Inspect(string query, string controlType, int limit)
     {
         Cleanup();
@@ -136,7 +174,9 @@ public sealed class UiAutomationService
             throw new InvalidOperationException("Foreground window changed; refusing stale action");
         if (!string.IsNullOrWhiteSpace(expectedProcess) && !foreground.Process.Equals(expectedProcess, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Foreground process does not match the approved process");
-        if (!string.IsNullOrWhiteSpace(expectedWindow) && !foreground.Title.Equals(expectedWindow, StringComparison.Ordinal))
+        if (!string.IsNullOrWhiteSpace(expectedWindow)
+            && !foreground.Title.Equals(expectedWindow, StringComparison.OrdinalIgnoreCase)
+            && !foreground.Title.Contains(expectedWindow, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Foreground title does not match the approved window");
         return target;
     }

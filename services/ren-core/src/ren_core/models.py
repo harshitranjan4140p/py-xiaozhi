@@ -15,6 +15,8 @@ def utc_now() -> datetime:
 class AgentRole(StrEnum):
     PRESENCE = "presence"
     OPERATOR = "operator"
+    MEMORY = "memory"
+    RESEARCH = "research"
 
 
 class AgentState(StrEnum):
@@ -50,6 +52,14 @@ class PermissionClass(StrEnum):
     VISUAL = "visual"
     REVERSIBLE = "reversible"
     EXTERNAL = "external"
+
+
+class SignalSeverity(StrEnum):
+    INFO = "info"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
 
 
 class MemoryKind(StrEnum):
@@ -176,3 +186,46 @@ class OverlayCommand(BaseModel):
     color: str = "#66D9FF"
     ttl_seconds: int = Field(default=8, ge=1, le=300)
     dim_background: bool = False
+    append: bool = False
+    animation: str = "pulse"
+    stroke_width: float = Field(default=4, ge=1, le=24)
+    opacity: float = Field(default=1, ge=0.1, le=1)
+    points: list[list[float]] = Field(default_factory=list, max_length=200)
+    number: int | None = Field(default=None, ge=1, le=999)
+
+
+class SignalCreate(BaseModel):
+    source: str = Field(min_length=1, max_length=80)
+    kind: str = Field(min_length=1, max_length=100)
+    severity: SignalSeverity = SignalSeverity.INFO
+    title: str = Field(min_length=1, max_length=240)
+    summary: str = Field(default="", max_length=4000)
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    entity_keys: list[str] = Field(default_factory=list, max_length=32)
+    dedup_key: str = Field(default="", max_length=300)
+    observed_at: datetime = Field(default_factory=utc_now)
+
+
+class MonitorCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    sources: list[str] = Field(default_factory=list, max_length=16)
+    keywords: list[str] = Field(default_factory=list, max_length=32)
+    minimum_severity: SignalSeverity = SignalSeverity.MEDIUM
+    action: str = Field(default="notify", pattern="^(notify|investigate)$")
+    cooldown_seconds: int = Field(default=900, ge=30, le=604800)
+    enabled: bool = True
+
+
+class GmailConfiguration(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    app_password: str = Field(min_length=8, max_length=200)
+    enabled: bool = True
+    poll_seconds: int = Field(default=60, ge=30, le=3600)
+    initial_sync: str = Field(default="latest", pattern="^(latest|unread)$")
+
+
+class WhatsAppConfiguration(BaseModel):
+    base_url: str = Field(default="http://127.0.0.1:8771", max_length=500)
+    token: str = Field(min_length=16, max_length=500)
+    enabled: bool = True
+    poll_seconds: int = Field(default=3, ge=2, le=300)

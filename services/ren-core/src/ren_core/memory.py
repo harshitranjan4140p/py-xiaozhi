@@ -651,6 +651,7 @@ class MemoryStore:
         session_id: str | None = None,
         limit: int = 8,
         include_unconfirmed: bool = False,
+        tags: list[str] | None = None,
     ) -> list[MemoryRecord]:
         limit = max(1, min(int(limit), 100))
         now = datetime.now(UTC).isoformat()
@@ -672,6 +673,13 @@ class MemoryStore:
         if session_id is not None:
             clauses.append("m.session_id = ?")
             parameters.append(session_id)
+        if tags:
+            tag_clauses = []
+            for tag in tags:
+                escaped = json.dumps(tag)[1:-1]
+                tag_clauses.append("m.tags_json LIKE ?")
+                parameters.append(f'%"{escaped}"%')
+            clauses.append("(" + " OR ".join(tag_clauses) + ")")
 
         if query.strip():
             safe_query = self._fts_query(query)

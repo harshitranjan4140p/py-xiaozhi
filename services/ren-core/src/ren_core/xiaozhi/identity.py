@@ -33,7 +33,13 @@ class IdentityStore:
     def get_or_create(self, role: AgentRole) -> IdentityRecord:
         path = self._path(role)
         if path.exists():
-            return IdentityRecord.model_validate_json(read_protected_json(path))
+            try:
+                return IdentityRecord.model_validate_json(read_protected_json(path))
+            except Exception:
+                backup = path.with_suffix(".identity.undecryptable")
+                if backup.exists():
+                    backup.unlink()
+                path.replace(backup)
         identity = self._create(role)
         self.save(identity)
         return identity

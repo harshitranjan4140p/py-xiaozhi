@@ -2,26 +2,43 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from websockets.exceptions import ConnectionClosed
 
 from .adk_runtime import AdkRuntime
+from .ambient import AmbientObserver
+from .antigravity import AntigravityCliService
+from .autocompany import CompanyService
+from .browser import BrowserController
+from .capabilities import CapabilityService
 from .config import Settings, load_settings
+from .codex_cli import CodexCliService
 from .database import Database
 from .events import EventHub
+from .files import UserFileService
+from .integrations import IntegrationManager
 from .jobs import JobDirector
 from .memory import MemoryStore
+from .memory_curator import MemoryCurator
 from .models import (
     AgentRole,
     ApprovalDecision,
+    GmailConfiguration,
     JobCreate,
     MemoryCreate,
+    MonitorCreate,
+    SignalCreate,
     TimerCreate,
+    WhatsAppConfiguration,
 )
 from .permissions import PermissionEngine
+from .persona import PersonaService
 from .preferences import AdultModeUpdate, PreferenceStore
+from .proactive import ProactiveIntelligenceService
+from .research_director import ResearchDirector
 from .timers import TimerService
 from .tools import RenToolRouter
 from .xiaozhi import XiaoZhiManager
@@ -33,12 +50,53 @@ class Runtime:
         self.database = Database(settings.database_path)
         self.events = EventHub()
         self.memory = MemoryStore(self.database)
+        self.curator = MemoryCurator(
+            self.database,
+            self.memory,
+            self.events,
+            settings.data_dir / "memory" / "briefing.md",
+        )
         self.jobs = JobDirector(self.database, self.events)
         self.timers = TimerService(self.database, self.events)
+        self.persona = PersonaService(self.database, settings.timezone)
+        self.proactive = ProactiveIntelligenceService(
+            self.database, self.events, self.jobs, alert_callback=self._handle_proactive_alert
+        )
+        self.research = ResearchDirector(
+            self.database,
+            self.memory,
+            self.events,
+            self.proactive,
+            settings.research,
+            settings.data_dir / "research" / "briefing.md",
+            settings.timezone,
+            curator=self.curator,
+        )
+        self.integrations = IntegrationManager(settings.data_dir, self.proactive)
         self.permissions = PermissionEngine(settings.permissions)
         self.preferences = PreferenceStore(
             settings.data_dir / "preferences.dat", settings.adult_mode
         )
+        source_root = Path(__file__).resolve().parents[4]
+        project_root = source_root if (source_root / ".git").exists() else Path.cwd()
+        file_roots = [Path(root) for root in settings.files.roots] or [
+            Path.home(),
+            project_root,
+        ]
+        self.files = UserFileService(file_roots)
+        self.agy = AntigravityCliService(settings.antigravity)
+        self.company = CompanyService(
+            self.database,
+            self.events,
+            self.agy,
+            settings.company,
+            settings.data_dir,
+            settings.timezone,
+        )
+        self.codex = CodexCliService(
+            project_root, settings.data_dir / "workspace"
+        )
+        self.capabilities = CapabilityService(project_root)
         self.tools = RenToolRouter(
             self.jobs,
             self.memory,
@@ -48,9 +106,24 @@ class Runtime:
             settings.data_dir / "browser-profile",
             settings.data_dir / "workspace",
             preferences=self.preferences,
+            curator=self.curator,
+            proactive=self.proactive,
+            integrations=self.integrations,
+            codex=self.codex,
+            capabilities=self.capabilities,
+            research_director=self.research,
+            persona=self.persona,
+            files=self.files,
+            company=self.company,
+            agy=self.agy,
         )
         self.xiaozhi = XiaoZhiManager(settings, self.events, self.tools)
         self.xiaozhi.set_conversation_observer(self._record_conversation_event)
+        self.ambient = AmbientObserver(
+            self.events, self.curator, lambda role: self.tools._vision.get(role)
+        )
+        self.tools.ambient = self.ambient
+        self.company.set_presence_notify(self.xiaozhi.notify_company_result)
         self.adk = AdkRuntime()
         self._presence_user_text = ""
         self._presence_assistant_parts: list[str] = []
@@ -63,11 +136,18 @@ class Runtime:
             )
         )
         self.jobs.set_completion_notify(self._record_and_notify_job_result)
-        self.timers.set_notifier(self.xiaozhi.notify_timer)
+        self.timers.set_notifier(self._notify_timer)
         self.xiaozhi.set_operator_ready_callback(self.jobs.wake)
         self.xiaozhi.set_operator_disconnect_callback(
             self.jobs.operator_disconnected
         )
+        self.curator.set_dispatch(self.xiaozhi.dispatch_memory_curation)
+        self.xiaozhi.set_memory_ready_callback(self.curator.wake)
+        self.xiaozhi.set_memory_disconnect_callback(self.curator.recover_claims)
+        self.research.set_dispatch(self.xiaozhi.dispatch_research_mission)
+        self.research.set_notifier(self._notify_research_finding)
+        self.xiaozhi.set_research_ready_callback(self.research.wake)
+        self.xiaozhi.set_research_disconnect_callback(self.research.recover_claims)
         self.events.set_tool_shell_ready_callback(self.jobs.wake)
 
     @property
@@ -78,7 +158,7 @@ class Runtime:
 
     async def _record_and_notify_job_result(self, job: Any) -> None:
         try:
-            await self.memory.record_task_outcome(
+            learned = await self.memory.record_task_outcome(
                 job_id=job.id,
                 goal=job.goal,
                 state=job.state.value,
@@ -86,6 +166,9 @@ class Runtime:
                 result=job.result,
                 error=job.error,
                 source=job.source,
+            )
+            await self.curator.enqueue(
+                learned, event_type="operator_outcome", source_role="operator"
             )
         except Exception as exc:
             await self.database.audit(
@@ -95,17 +178,61 @@ class Runtime:
                 {"error": str(exc), "state": job.state.value},
             )
         # Result delivery remains guaranteed even if optional learning fails.
+        try:
+            if job.state.value == "completed":
+                await self.persona.apply_event("job_completed")
+            elif job.state.value == "failed":
+                await self.persona.apply_event("job_failed")
+        except Exception as exc:
+            await self.database.audit(
+                "persona",
+                "persona.mood_update_failed",
+                job.id,
+                {"event": f"job_{job.state.value}", "error": str(exc)},
+            )
         await self.xiaozhi.notify_job_result(job)
+
+    async def _notify_timer(self, timer: Any) -> None:
+        try:
+            await self.persona.apply_event("timer_fired", intensity=0.5)
+        except Exception as exc:
+            await self.database.audit(
+                "persona",
+                "persona.mood_update_failed",
+                str(getattr(timer, "id", None)),
+                {"event": "timer_fired", "error": str(exc)},
+            )
+        await self.xiaozhi.notify_timer(timer)
+
+    async def _notify_research_finding(self, finding: dict[str, Any]) -> bool:
+        try:
+            await self.persona.apply_event("research_finding", intensity=0.6)
+        except Exception as exc:
+            await self.database.audit(
+                "persona",
+                "persona.mood_update_failed",
+                str(finding.get("id")),
+                {"event": "research_finding", "error": str(exc)},
+            )
+        return await self.xiaozhi.notify_research_finding(finding)
 
     async def start(self) -> None:
         await self.database.initialize()
         await self.preferences.initialize()
+        await self.persona.initialize()
+        await self.persona.ensure_persona_seed(self.memory)
         await self.memory.start_session(metadata={"source": "ren-core"})
+        await self.curator.start()
+        await self.proactive.start()
+        await self.integrations.start()
         if self.permissions.full_control:
             await self.jobs.release_approval_holds()
         await self.xiaozhi.start()
+        await self.research.start()
         await self.timers.start()
         await self.jobs.start()
+        await self.ambient.start()
+        await self.company.start()
         self._memory_maintenance_task = asyncio.create_task(
             self._maintain_memory(), name="ren-memory-maintenance"
         )
@@ -127,9 +254,15 @@ class Runtime:
                 )
                 self._memory_maintenance_task = None
             shutdown_results = await asyncio.gather(
+                self.integrations.stop(),
+                self.proactive.stop(),
+                self.research.stop(),
                 self.jobs.stop(),
                 self.timers.stop(),
                 self.xiaozhi.stop(),
+                self.curator.stop(),
+                self.ambient.stop(),
+                self.company.stop(),
                 return_exceptions=True,
             )
             errors.extend(
@@ -171,11 +304,17 @@ class Runtime:
             errors: list[str] = []
             try:
                 await self.memory.start_session(metadata={"source": "ren-core-resume"})
+                await self.curator.start()
+                await self.proactive.start()
+                await self.integrations.start()
                 if self.permissions.full_control:
                     await self.jobs.release_approval_holds()
                 await self.xiaozhi.start()
+                await self.research.start()
                 await self.timers.start()
                 await self.jobs.start()
+                await self.ambient.start()
+                await self.company.start()
                 self._memory_maintenance_task = asyncio.create_task(
                     self._maintain_memory(), name="ren-memory-maintenance"
                 )
@@ -185,9 +324,15 @@ class Runtime:
             except Exception as exc:
                 errors.append(str(exc))
                 await asyncio.gather(
+                    self.integrations.stop(),
+                    self.proactive.stop(),
+                    self.research.stop(),
                     self.jobs.stop(),
                     self.timers.stop(),
                     self.xiaozhi.stop(),
+                    self.curator.stop(),
+                    self.ambient.stop(),
+                    self.company.stop(),
                     return_exceptions=True,
                 )
                 try:
@@ -200,6 +345,20 @@ class Runtime:
                 "reactivated": not self._prepared_shutdown,
                 "errors": errors,
             }
+
+    async def _handle_proactive_alert(self, alert: dict[str, Any]) -> None:
+        try:
+            if not getattr(self, "xiaozhi", None):
+                return
+            session = self.xiaozhi._sessions.get(AgentRole.PRESENCE)
+            if not session:
+                return
+            title = str(alert.get("title") or "")
+            summary = str(alert.get("summary") or "")
+            msg = f"[System Alert] {title}\n{summary}"
+            await session.trigger_text_probe(msg)
+        except Exception:
+            pass
 
     async def _record_conversation_event(
         self, role: AgentRole, message: dict[str, Any]
@@ -224,11 +383,23 @@ class Runtime:
         assistant_text = " ".join(self._presence_assistant_parts)
         self._presence_user_text = ""
         self._presence_assistant_parts.clear()
-        await self.memory.record_exchange(
+        exchange = await self.memory.record_exchange(
             user_text,
             assistant_text,
             source="xiaozhi:presence",
         )
+        await self.curator.enqueue(
+            exchange, event_type="presence_exchange", source_role="presence"
+        )
+        try:
+            await self.persona.apply_event("conversation")
+        except Exception as exc:
+            await self.database.audit(
+                "persona",
+                "persona.mood_update_failed",
+                None,
+                {"event": "conversation", "error": str(exc)},
+            )
 
     async def _maintain_memory(self) -> None:
         while True:
@@ -336,7 +507,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/v1/capabilities")
     async def capabilities() -> dict[str, Any]:
         memory_status = await runtime.memory.statistics()
+        curator_status = await runtime.curator.status()
         sandbox_status = await runtime.tools.workspace.sandbox_status()
+        proactive_status, research_status, integration_status, codex_status, capability_status = await asyncio.gather(
+            runtime.proactive.status(),
+            runtime.research.status(),
+            runtime.integrations.status(),
+            runtime.codex.status(),
+            runtime.capabilities.status(),
+        )
         return {
             "shell_connected": runtime.events.connected_tool_shells > 0,
             "permissions": {
@@ -363,8 +542,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "providers": ["DuckDuckGo HTML", "Bing HTML"],
                 "adaptive_extractor": "Scrapling Fetcher",
             },
+            "continuous_research": research_status,
             "timers": {"available": True, "persistent": True},
-            "memory": memory_status,
+            "memory": {**memory_status, "curator": curator_status},
+            "proactive_intelligence": {
+                **proactive_status,
+                "signal_fusion": True,
+                "cross_source_correlation": True,
+                "autonomous_investigation_rules": True,
+                "scenario_simulation": True,
+                "physical_threat_detection": False,
+            },
+            "integrations": integration_status,
+            "codex_cli": codex_status,
+            "local_capabilities": capability_status,
             "avatar": {
                 "transparent_2d": True,
                 "form": "fixed-half-body",
@@ -395,7 +586,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "pointing": "gaze-plus-multi-monitor-annotation",
                 "annotation_shapes": [
                     "rectangle", "circle", "arrow", "underline", "label", "spotlight",
+                    "callout", "crosshair", "freehand", "number",
                 ],
+                "annotation_scenes": True,
+                "annotation_animation": ["none", "pulse", "draw"],
             },
             "system": {
                 "specifications": True,
@@ -587,10 +781,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/v1/memories/{memory_id}/restore")
     async def restore_memory(memory_id: str, request: dict[str, Any]) -> dict[str, Any]:
+        raw_revision = request.get("revision_id")
+        if raw_revision is None:
+            raise HTTPException(
+                status_code=400, detail="revision_id is required"
+            )
+        try:
+            revision_id = int(raw_revision)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400, detail="revision_id must be an integer"
+            ) from exc
         try:
             restored = await runtime.memory.restore(
                 memory_id,
-                int(request["revision_id"]),
+                revision_id,
                 actor="windows-user",
                 reason=str(request.get("reason", "")),
             )
@@ -615,6 +820,212 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def export_memories() -> list[dict[str, Any]]:
         return await runtime.memory.export()
 
+    @app.get("/api/v1/proactive/status")
+    async def proactive_status() -> dict[str, Any]:
+        return await runtime.proactive.status()
+
+    @app.get("/api/v1/research/status")
+    async def research_status() -> dict[str, Any]:
+        return await runtime.research.status()
+
+    @app.get("/api/v1/research/topics")
+    async def research_topics(
+        include_disabled: bool = Query(False),
+    ) -> list[dict[str, Any]]:
+        return await runtime.research.list_topics(
+            include_disabled=include_disabled
+        )
+
+    @app.post("/api/v1/research/topics")
+    async def add_research_topic(request: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await runtime.research.add_topic(
+                str(request["query"]),
+                name=str(request.get("name", "")),
+                priority=int(request.get("priority", 50)),
+                cadence_minutes=(
+                    int(request["cadence_minutes"])
+                    if request.get("cadence_minutes") is not None
+                    else None
+                ),
+                actor="windows-user",
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/v1/research/topics/{topic_id}")
+    async def remove_research_topic(topic_id: str) -> dict[str, bool]:
+        if not await runtime.research.remove_topic(topic_id, actor="windows-user"):
+            raise HTTPException(status_code=404, detail="Research topic not found")
+        return {"removed": True}
+
+    @app.get("/api/v1/research/findings")
+    async def research_findings(
+        query: str = "",
+        topic_id: str = "",
+        limit: int = Query(10, ge=1, le=50),
+    ) -> list[dict[str, Any]]:
+        return await runtime.research.latest(
+            query=query, topic_id=topic_id, limit=limit
+        )
+
+    @app.get("/api/v1/research/briefing")
+    async def research_briefing() -> dict[str, Any]:
+        return await runtime.research.briefing()
+
+    @app.post("/api/v1/proactive/signals")
+    async def ingest_signal(create: SignalCreate) -> dict[str, Any]:
+        return await runtime.proactive.ingest(create)
+
+    @app.get("/api/v1/proactive/signals")
+    async def list_signals(
+        source: str = "", limit: int = Query(50, ge=1, le=200)
+    ) -> list[dict[str, Any]]:
+        return await runtime.proactive.list_signals(source=source, limit=limit)
+
+    @app.post("/api/v1/proactive/monitors")
+    async def create_monitor(create: MonitorCreate) -> dict[str, Any]:
+        return await runtime.proactive.create_monitor(create)
+
+    @app.get("/api/v1/proactive/monitors")
+    async def list_monitors() -> list[dict[str, Any]]:
+        return await runtime.proactive.list_monitors()
+
+    @app.delete("/api/v1/proactive/monitors/{monitor_id}")
+    async def delete_monitor(monitor_id: str) -> dict[str, bool]:
+        if not await runtime.proactive.delete_monitor(monitor_id):
+            raise HTTPException(status_code=404, detail="Monitor not found")
+        return {"deleted": True}
+
+    @app.get("/api/v1/proactive/alerts")
+    async def list_alerts(
+        include_acknowledged: bool = Query(False),
+        limit: int = Query(50, ge=1, le=200),
+    ) -> list[dict[str, Any]]:
+        return await runtime.proactive.list_alerts(
+            include_acknowledged=include_acknowledged, limit=limit
+        )
+
+    @app.post("/api/v1/proactive/alerts/{alert_id}/acknowledge")
+    async def acknowledge_alert(alert_id: str) -> dict[str, Any]:
+        alert = await runtime.proactive.acknowledge(alert_id)
+        if alert is None:
+            raise HTTPException(status_code=404, detail="Alert not found")
+        return alert
+
+    @app.get("/api/v1/proactive/correlations")
+    async def correlations(
+        minutes: int = Query(60, ge=1, le=1440),
+        limit: int = Query(200, ge=1, le=1000),
+    ) -> dict[str, Any]:
+        return await runtime.proactive.correlate(minutes=minutes, limit=limit)
+
+    @app.post("/api/v1/proactive/simulate")
+    async def simulate(request: dict[str, Any]) -> dict[str, Any]:
+        try:
+            samples = int(request.get("samples") or 10000)
+            seed = int(request.get("seed") or 42)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400, detail="samples and seed must be integers"
+            ) from exc
+        return runtime.proactive.simulate(
+            list(request.get("scenarios") or []),
+            samples=samples,
+            seed=seed,
+        )
+
+    @app.get("/api/v1/integrations")
+    async def integrations() -> dict[str, Any]:
+        return await runtime.integrations.status()
+
+    @app.put("/api/v1/integrations/gmail")
+    async def configure_gmail(create: GmailConfiguration) -> dict[str, Any]:
+        try:
+            return await runtime.integrations.gmail.configure(create)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/v1/integrations/gmail/test")
+    async def test_gmail() -> dict[str, Any]:
+        try:
+            return await runtime.integrations.gmail.test()
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/v1/integrations/gmail/poll")
+    async def poll_gmail() -> dict[str, Any]:
+        try:
+            return await runtime.integrations.gmail.poll_now()
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/v1/integrations/gmail/send")
+    async def send_gmail(request: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await runtime.integrations.gmail.send(
+                str(request.get("to") or ""),
+                str(request.get("subject") or ""),
+                str(request.get("body") or ""),
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.delete("/api/v1/integrations/gmail")
+    async def disconnect_gmail() -> dict[str, bool]:
+        await runtime.integrations.gmail.disconnect()
+        return {"disconnected": True}
+
+    @app.put("/api/v1/integrations/whatsapp")
+    async def configure_whatsapp(create: WhatsAppConfiguration) -> dict[str, Any]:
+        try:
+            return await runtime.integrations.whatsapp.configure(create)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/v1/integrations/whatsapp/poll")
+    async def poll_whatsapp() -> dict[str, Any]:
+        try:
+            return await runtime.integrations.whatsapp.poll_now()
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/v1/integrations/whatsapp/send")
+    async def send_whatsapp(request: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await runtime.integrations.whatsapp.send(
+                str(request.get("to") or ""), str(request.get("text") or "")
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.delete("/api/v1/integrations/whatsapp")
+    async def disconnect_whatsapp() -> dict[str, bool]:
+        await runtime.integrations.whatsapp.disconnect()
+        return {"disconnected": True}
+
+    @app.get("/api/v1/codex/status")
+    async def codex_status() -> dict[str, Any]:
+        return await runtime.codex.status()
+
+    @app.get("/api/v1/codex/self-edit/runs")
+    async def codex_self_edit_runs(
+        limit: int = Query(default=20, ge=1, le=100),
+    ) -> dict[str, Any]:
+        return await runtime.codex.list_runs(limit)
+
+    @app.post("/api/v1/codex/run")
+    async def run_codex(request: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await runtime.codex.run(
+                str(request.get("prompt") or ""),
+                target=str(request.get("target") or "workspace"),
+                path=str(request.get("path") or ""),
+                timeout_seconds=int(request.get("timeout_seconds") or 900),
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     @app.get("/api/v1/screen/context")
     async def screen_context(
         include_elements: bool = Query(False)
@@ -627,6 +1038,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    @app.get("/api/v1/screen/activity")
+    async def screen_activity(
+        limit: int = Query(default=20, ge=1, le=120),
+    ) -> dict[str, Any]:
+        """Read the volatile, non-persisted rolling desktop activity context."""
+        return runtime.events.desktop_activity(limit)
+
     @app.get("/api/v1/screen/capture-diagnostics")
     async def screen_capture_diagnostics() -> dict[str, Any]:
         """Capture both monitors and return geometry without exposing image data."""
@@ -638,6 +1056,54 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         capture.pop("jpeg_base64", None)
         return capture
+
+    @app.get("/api/v1/agy/status")
+    async def agy_status() -> dict[str, Any]:
+        return await runtime.agy.status()
+
+    @app.get("/api/v1/company/status")
+    async def company_status() -> dict[str, Any]:
+        return await runtime.company.status()
+
+    @app.get("/api/v1/company/consensus")
+    async def company_consensus() -> dict[str, Any]:
+        return await runtime.company.read_consensus()
+
+    @app.post("/api/v1/company/steer")
+    async def company_steer(request: dict[str, Any]) -> dict[str, Any]:
+        return await runtime.company.steer(str(request.get("next_action", "")))
+
+    @app.get("/api/v1/company/projects")
+    async def company_projects() -> list[dict[str, Any]]:
+        return await runtime.company.list_projects()
+
+    @app.post("/api/v1/company/projects")
+    async def company_project_add(request: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await runtime.company.add_project(
+                str(request["root"]),
+                str(request.get("name", "")),
+                str(request.get("verify_command", "")),
+                bool(request.get("enabled", True)),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/v1/company/projects/{project_id}")
+    async def company_project_remove(project_id: str) -> dict[str, Any]:
+        try:
+            return await runtime.company.remove_project(project_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/v1/company/run-cycle")
+    async def company_run_cycle(request: dict[str, Any]) -> dict[str, Any]:
+        return await runtime.company.run_cycle_now(
+            kind=str(request.get("kind", "auto")),
+            project_id=str(request.get("project_id", "")),
+            mission=str(request.get("mission", "")),
+            reason="api",
+        )
 
     @app.websocket("/ws/shell")
     async def shell_socket(websocket: WebSocket) -> None:

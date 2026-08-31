@@ -21,6 +21,9 @@ _INDIA_HOME_PAGES = {
     "myntra": "https://www.myntra.com/",
     "swiggy": "https://www.swiggy.com/",
     "youtube": "https://www.youtube.com/",
+    "youtube music": "https://music.youtube.com/",
+    "yt music": "https://music.youtube.com/",
+    "spotify": "https://open.spotify.com/",
     "zomato": "https://www.zomato.com/india",
 }
 
@@ -499,8 +502,20 @@ class BrowserController:
             await page.wait_for_load_state("domcontentloaded", timeout=5_000)
         except Exception:
             pass
+        
         try:
-            await page.wait_for_timeout(350)
+            url = str(getattr(page, "url", ""))
+            if "youtube.com" in url:
+                await page.wait_for_selector('ytd-player, #movie_player', state='attached', timeout=5000)
+                await page.evaluate('''
+                    const skip = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button');
+                    if (skip) skip.click();
+                ''')
+        except Exception:
+            pass
+
+        try:
+            await page.wait_for_timeout(500)
         except Exception:
             pass
 

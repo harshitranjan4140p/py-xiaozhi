@@ -9,11 +9,30 @@ runtime/
 *.user
 *.suo
 *.log
+.runtime.env
 .vs/
+
+# Vendored local tooling (Blender/Godot installs, browser smoke profiles,
+# downloaded archives). Never commit these; see docs/DEVELOPMENT.md.
+.tools/
+.test-tmp/
+
+# Ren's local runtime data lives beside the project, not on the system drive.
+data/
+
+# Build/tool caches kept on the project drive.
+.nuget/
+.nuget-http-cache/
+.nuget-plugins-cache/
+.pip-cache/
+.build-tmp/
+
+# Engine/editor caches and autosaves.
+.godot/
+*.blend1
 
 # Keep the user-provided Hermes binaries out of source-control assumptions.
 hermes/
 
 # Upstream source used for protocol compatibility research.
 external/
-

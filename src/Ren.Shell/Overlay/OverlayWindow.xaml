@@ -4,5 +4,5 @@
         AllowsTransparency="True" Background="Transparent" WindowStyle="None"
         ShowInTaskbar="False" Topmost="True" ResizeMode="NoResize"
         IsHitTestVisible="False" Focusable="False">
-    <Canvas x:Name="Surface" IsHitTestVisible="False" />
+    <Canvas x:Name="Surface" IsHitTestVisible="False" SnapsToDevicePixels="False" UseLayoutRounding="True" />
 </Window>

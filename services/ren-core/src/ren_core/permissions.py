@@ -26,10 +26,30 @@ class PermissionEngine:
         "ren.workspace.list",
         "ren.workspace.read",
         "ren.workspace.search",
+        "ren.files.status",
+        "ren.files.list",
+        "ren.files.read",
         "ren.clipboard.read",
         "ren.time.",
         "ren.tools.",
+        "ren.capabilities.status",
+        "ren.capabilities.assess",
         "ren.sandbox.status",
+        "ren.monitor.status",
+        "ren.monitor.list",
+        "ren.monitor.signals",
+        "ren.monitor.alerts",
+        "ren.analysis.",
+        "ren.gmail.status",
+        "ren.gmail.messages",
+        "ren.whatsapp.status",
+        "ren.whatsapp.messages",
+        "ren.codex.status",
+        "ren.codex.runs",
+        "ren.agy.status",
+        "ren.company.status",
+        "ren.company.consensus",
+        "ren.company.projects.list",
     )
     VISUAL_PREFIXES = ("ren.overlay.", "ren.avatar.")
     REVERSIBLE_PREFIXES = (
@@ -44,6 +64,15 @@ class PermissionEngine:
         "ren.notification.show",
         "ren.workspace.write",
         "ren.workspace.present",
+        "ren.files.write",
+        "ren.company.steer",
+        "ren.company.project.add",
+        "ren.company.project.remove",
+        "ren.monitor.create",
+        "ren.monitor.remove",
+        "ren.monitor.acknowledge",
+        "ren.gmail.poll",
+        "ren.whatsapp.poll",
     )
     EXTERNAL_PREFIXES = (
         "ren.files.delete",
@@ -53,7 +82,17 @@ class PermissionEngine:
         "ren.power.",
         "ren.shell.",
         "ren.sandbox.run",
+        "ren.gmail.send",
+        "ren.whatsapp.send",
     )
+    EXTERNAL_TOOLS = {
+        "ren.codex.run",
+        "ren.codex.self_edit",
+        "ren.codex.rollback",
+        "ren.capabilities.ensure",
+        "ren.agy.run",
+        "ren.company.cycle.run",
+    }
 
     def __init__(self, settings: PermissionSettings) -> None:
         self.settings = settings
@@ -65,7 +104,7 @@ class PermissionEngine:
     def classify(self, tool_name: str) -> PermissionClass:
         if tool_name.startswith(self.VISUAL_PREFIXES):
             return PermissionClass.VISUAL
-        if tool_name.startswith(self.EXTERNAL_PREFIXES):
+        if tool_name in self.EXTERNAL_TOOLS or tool_name.startswith(self.EXTERNAL_PREFIXES):
             return PermissionClass.EXTERNAL
         if tool_name.startswith(self.REVERSIBLE_PREFIXES):
             return PermissionClass.REVERSIBLE

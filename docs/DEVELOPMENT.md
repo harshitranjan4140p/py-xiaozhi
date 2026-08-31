@@ -5,14 +5,16 @@
 - Windows 10 or later
 - .NET SDK 10
 - Python 3.12
-- A XiaoZhi account capable of creating and binding two agents
+- A XiaoZhi account capable of creating and binding four agents
 
 ## Ren Core
 
 Create a Python 3.12 virtual environment in the workspace, install the
 `services/ren-core` package with its development dependencies, and run the
-`ren-core` entry point. Runtime data defaults to `%LOCALAPPDATA%\Ren` and can be
-redirected with `REN_DATA_DIR` for tests.
+`ren-core` entry point. Runtime data defaults to a project-local `data` folder
+(never the system drive) and can be redirected with `REN_DATA_DIR` or
+`[app] data_dir` in `config.toml`. A first start migrates an existing legacy
+`%LOCALAPPDATA%\Ren` store into the new location automatically.
 
 ## Ren Shell
 
@@ -22,7 +24,7 @@ Build `Ren.slnx`, then launch `src/Ren.Shell`. The Shell expects Ren Core at
 ## Validation
 
 Run Python tests, .NET tests, the architecture checks, and finally the manual
-dual-pairing checklist. Network integration tests are opt-in and never run as
+four-agent pairing checklist. Network integration tests are opt-in and never run as
 part of the default suite.
 
 ## One-command setup

@@ -12,7 +12,7 @@ from scrapling import AsyncFetcher
 
 
 class WebResearchService:
-    """Free, no-key web search and public-page extraction for the Operator."""
+    """Free, no-key public search/extraction for Operator and Research."""
 
     def __init__(self) -> None:
         self._headers = {

@@ -67,7 +67,7 @@ public sealed class DesktopInputService
         return new { ok = true, keys = keys.ToArray() };
     }
 
-    private static System.Windows.Forms.Keys ParseKey(string value)
+    public static System.Windows.Forms.Keys ParseKey(string value)
     {
         var normalized = value.Trim().ToLowerInvariant() switch
         {
@@ -76,9 +76,30 @@ public sealed class DesktopInputService
             "shift" => "ShiftKey",
             "win" or "windows" => "LWin",
             "escape" or "esc" => "Escape",
-            "return" => "Enter",
-            "pageup" => "PageUp",
-            "pagedown" => "PageDown",
+            "return" or "enter" => "Enter",
+            "tab" => "Tab",
+            "space" or "spacebar" => "Space",
+            "backspace" or "back" => "Back",
+            "delete" or "del" => "Delete",
+            "insert" or "ins" => "Insert",
+            "home" => "Home",
+            "end" => "End",
+            "pageup" or "pgup" => "PageUp",
+            "pagedown" or "pgdn" => "PageDown",
+            "up" => "Up",
+            "down" => "Down",
+            "left" => "Left",
+            "right" => "Right",
+            "0" => "D0",
+            "1" => "D1",
+            "2" => "D2",
+            "3" => "D3",
+            "4" => "D4",
+            "5" => "D5",
+            "6" => "D6",
+            "7" => "D7",
+            "8" => "D8",
+            "9" => "D9",
             _ => value.Trim(),
         };
         if (!Enum.TryParse<System.Windows.Forms.Keys>(normalized, true, out var key)

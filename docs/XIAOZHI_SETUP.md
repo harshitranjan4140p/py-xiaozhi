@@ -1,7 +1,7 @@
 # XiaoZhi console setup for Ren
 
-Ren uses two separate XiaoZhi agents and two separate virtual devices. Do not
-bind both device codes to the same agent.
+Ren uses four separate XiaoZhi agents and four separate virtual devices. Do
+not bind more than one device code to the same agent.
 
 ## Presence agent
 
@@ -37,27 +37,60 @@ bind both device codes to the same agent.
   requires `ren.jobs.claim`; an older Operator prompt cannot accept background
   work and Ren will report that setup error after three safe retries.
 
+## Memory agent
+
+- Agent name / assistant nickname: `Ren Memory`
+- Dialogue language: `English`
+- Voice: any default voice; Ren does not play Memory audio
+- Role introduction: paste the complete contents of
+  `config/personas/memory.md`
+- Memory type: `No memory`, `Disabled`, or the equivalent option
+- Current memory: clear it
+- Language model: use a model that reliably supports MCP/function tools
+- MCP settings: leave external MCP server fields empty
+- Purpose: silently curate privacy-filtered completed conversations and verified
+  Operator outcomes. This role has no Windows, browser, screen, clipboard, job,
+  avatar, or speaking tools.
+
+## Research agent
+
+- Agent name / assistant nickname: `Ren Research`
+- Dialogue language: `English`
+- Voice: any default voice; Ren does not play Research audio
+- Role introduction: paste the complete contents of
+  `config/personas/research.md`
+- Memory type: `No memory`, `Disabled`, or the equivalent option
+- Current memory: clear it
+- Language model: use a model that reliably supports MCP/function tools and
+  public web research
+- MCP settings: leave external MCP server fields empty
+- Purpose: silently run continuous back-to-back Memory-guided research missions
+  and write cited, confidence-scored findings with provisional Ren positions. This role cannot install tools, invoke
+  Codex, edit code, read personal memory, control Windows, or send messages.
+
 ## Why XiaoZhi memory should be off
 
 Ren already has one local, reviewable memory database. Keeping XiaoZhi memory
-enabled would create three competing memories: Presence cloud memory, Operator
-cloud memory, and Ren local memory. Operator could also retain private job or
-screen details. Disable and clear cloud memory for both agents. The live
+enabled would create five competing memories: Presence cloud memory, Operator
+cloud memory, Memory cloud memory, Research cloud memory, and Ren local memory. A cloud role could also retain private job or
+screen details. Disable and clear cloud memory for all four agents. The live
 conversation still has its normal current-session context, while durable facts
 are stored through Ren's memory tools.
 
 ## Pair and connect
 
-1. Save both role configurations. XiaoZhi notes that configuration changes may
+1. Save all four role configurations. XiaoZhi notes that configuration changes may
    require the device to reconnect before they take effect.
 2. In Ren Control Center, copy each role prompt if needed.
 3. Request the Presence six-digit code and add/bind that device to the Ren
    Presence agent.
 4. Request the Operator code and bind it to Ren Operator.
-5. Ren automatically connects paired agents and retries dropped connections.
-6. Both cards must say `[ONLINE] Connected to XiaoZhi`.
+5. Request the Memory code and bind it to Ren Memory.
+6. Request the Research code and bind it to Ren Research.
+7. Ren automatically connects paired agents and retries dropped connections.
+8. Presence must show `[ONLINE]`; Operator, Memory, and Research must show `[READY]`.
 
-For this release, repaste and save **both** role introductions even if the two
+For this release, repaste and save **all four** role introductions even if the
 devices were already paired. Pairing proves device identity; it does not update
 the cloud agent's Role Introduction. Disconnect and reconnect each card after
 saving so XiaoZhi refreshes its MCP tool session.

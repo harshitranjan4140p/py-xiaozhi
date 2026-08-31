@@ -17,11 +17,19 @@ class Database:
     def connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.path, timeout=10)
         connection.row_factory = sqlite3.Row
+        # True autocommit: the Python layer must not open its own implicit
+        # transactions, otherwise explicit BEGIN IMMEDIATE batches (FTS repair,
+        # multi-statement writes) fail with "cannot start a transaction within
+        # a transaction".
+        connection.isolation_level = None
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA journal_mode = WAL")
         try:
             yield connection
             connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
         finally:
             connection.close()
 
@@ -155,6 +163,181 @@ class Database:
                     actor TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS memory_inbox (
+                    id TEXT PRIMARY KEY,
+                    source_memory_id TEXT NOT NULL UNIQUE,
+                    source_role TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'pending',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    notified_at TEXT,
+                    claimed_at TEXT,
+                    completed_at TEXT,
+                    curator_note TEXT NOT NULL DEFAULT '',
+                    error TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS signals (
+                    id TEXT PRIMARY KEY,
+                    source TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
+                    evidence_json TEXT NOT NULL DEFAULT '{}',
+                    entity_keys_json TEXT NOT NULL DEFAULT '[]',
+                    dedup_key TEXT NOT NULL DEFAULT '',
+                    observed_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE UNIQUE INDEX IF NOT EXISTS signals_dedup
+                ON signals(dedup_key) WHERE dedup_key != '';
+
+                CREATE INDEX IF NOT EXISTS signals_recent
+                ON signals(observed_at DESC);
+
+                CREATE TABLE IF NOT EXISTS monitor_rules (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    sources_json TEXT NOT NULL DEFAULT '[]',
+                    keywords_json TEXT NOT NULL DEFAULT '[]',
+                    minimum_severity TEXT NOT NULL DEFAULT 'medium',
+                    action TEXT NOT NULL DEFAULT 'notify',
+                    cooldown_seconds INTEGER NOT NULL DEFAULT 900,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_triggered_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS proactive_alerts (
+                    id TEXT PRIMARY KEY,
+                    rule_id TEXT,
+                    signal_ids_json TEXT NOT NULL DEFAULT '[]',
+                    fingerprint TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL DEFAULT 'open',
+                    created_at TEXT NOT NULL,
+                    acknowledged_at TEXT
+                );
+
+                CREATE INDEX IF NOT EXISTS proactive_alerts_recent
+                ON proactive_alerts(created_at DESC);
+
+                CREATE INDEX IF NOT EXISTS proactive_alerts_fingerprint
+                ON proactive_alerts(fingerprint, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS research_topics (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    query TEXT NOT NULL,
+                    priority INTEGER NOT NULL DEFAULT 50,
+                    cadence_minutes INTEGER NOT NULL DEFAULT 120,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_queued_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE UNIQUE INDEX IF NOT EXISTS research_topics_query
+                ON research_topics(query COLLATE NOCASE);
+
+                CREATE TABLE IF NOT EXISTS research_missions (
+                    id TEXT PRIMARY KEY,
+                    topic_id TEXT NOT NULL REFERENCES research_topics(id),
+                    query TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT 'scheduled-watch',
+                    state TEXT NOT NULL DEFAULT 'pending',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    notified_at TEXT,
+                    claimed_at TEXT,
+                    completed_at TEXT,
+                    error TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS research_missions_state_created
+                ON research_missions(state, created_at);
+
+                CREATE TABLE IF NOT EXISTS research_findings (
+                    id TEXT PRIMARY KEY,
+                    mission_id TEXT NOT NULL REFERENCES research_missions(id),
+                    topic_id TEXT NOT NULL REFERENCES research_topics(id),
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    why_it_matters TEXT NOT NULL DEFAULT '',
+                    position TEXT NOT NULL DEFAULT '',
+                    opinion_confidence REAL NOT NULL DEFAULT 0.5,
+                    confidence REAL NOT NULL,
+                    relevance REAL NOT NULL,
+                    novelty REAL NOT NULL,
+                    interest_score REAL NOT NULL,
+                    source_urls_json TEXT NOT NULL DEFAULT '[]',
+                    evidence_json TEXT NOT NULL DEFAULT '[]',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    dedup_key TEXT NOT NULL,
+                    notified_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE UNIQUE INDEX IF NOT EXISTS research_findings_dedup
+                ON research_findings(dedup_key);
+
+                CREATE INDEX IF NOT EXISTS research_findings_recent
+                ON research_findings(created_at DESC);
+
+                CREATE INDEX IF NOT EXISTS research_findings_topic_recent
+                ON research_findings(topic_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS mood_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    valence REAL NOT NULL,
+                    energy REAL NOT NULL,
+                    label TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS company_projects (
+                    id TEXT PRIMARY KEY,
+                    root TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    verify_command TEXT NOT NULL DEFAULT '',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    state TEXT NOT NULL DEFAULT 'active',
+                    consecutive_errors INTEGER NOT NULL DEFAULT 0,
+                    last_cycle_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS company_projects_enabled
+                ON company_projects(enabled, created_at ASC);
+
+                CREATE TABLE IF NOT EXISTS company_cycles (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    project_id TEXT,
+                    state TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
+                    error TEXT NOT NULL DEFAULT '',
+                    branch TEXT NOT NULL DEFAULT '',
+                    diff_json TEXT NOT NULL DEFAULT '{}',
+                    usage_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS company_cycles_recent
+                ON company_cycles(created_at DESC);
                 """
             )
             added_tier = self._ensure_column(
@@ -175,6 +358,15 @@ class Database:
             self._ensure_column(db, "memories", "supersedes_id", "TEXT")
             self._ensure_column(
                 db, "memories", "metadata_json", "TEXT NOT NULL DEFAULT '{}'"
+            )
+            self._ensure_column(
+                db, "research_findings", "position", "TEXT NOT NULL DEFAULT ''"
+            )
+            self._ensure_column(
+                db,
+                "research_findings",
+                "opinion_confidence",
+                "REAL NOT NULL DEFAULT 0.5",
             )
             if added_tier:
                 # Existing data was Ren's durable store. Preserve that intent while
@@ -213,96 +405,127 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS memory_feedback_memory
                 ON memory_feedback(memory_id, id DESC);
+
+                CREATE INDEX IF NOT EXISTS memory_inbox_state_created
+                ON memory_inbox(state, created_at);
                 """
             )
-            # Confirmed long-term memories are protected from autonomous expiry or
-            # consolidation. They remain explicitly editable/forgettable by users.
-            db.execute(
-                """
-                UPDATE memories
-                SET protected = 1, expires_at = NULL
-                WHERE tier = 'long' AND confirmed = 1
-                """
-            )
-            db.execute(
-                """
-                UPDATE memories
-                SET last_confirmed_at = updated_at
-                WHERE confirmed = 1 AND last_confirmed_at IS NULL
-                """
-            )
-            # Seed one immutable baseline for pre-v2 rows. Re-running startup is
-            # idempotent, and subsequent changes append their own snapshots.
-            legacy_rows = db.execute(
-                """
-                SELECT m.* FROM memories m
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM memory_revisions r WHERE r.memory_id = m.id
-                )
-                """
-            ).fetchall()
-            for row in legacy_rows:
-                raw = dict(row)
-                try:
-                    tags = json.loads(raw.get("tags_json") or "[]")
-                except (TypeError, ValueError):
-                    tags = []
-                try:
-                    metadata = json.loads(raw.get("metadata_json") or "{}")
-                except (TypeError, ValueError):
-                    metadata = {}
-                snapshot = {
-                    "id": raw["id"],
-                    "kind": raw["kind"],
-                    "title": raw["title"],
-                    "content": raw["content"],
-                    "source": raw["source"],
-                    "confidence": raw["confidence"],
-                    "sensitivity": raw["sensitivity"],
-                    "tags": tags,
-                    "status": raw["status"],
-                    "confirmed": bool(raw["confirmed"]),
-                    "expires_at": raw.get("expires_at"),
-                    "tier": raw.get("tier") or "long",
-                    "session_id": raw.get("session_id"),
-                    "importance": raw.get("importance", 0.5),
-                    "metadata": metadata,
-                    "access_count": raw.get("access_count", 0),
-                    "last_accessed_at": raw.get("last_accessed_at"),
-                    "last_confirmed_at": raw.get("last_confirmed_at"),
-                    "protected": bool(raw.get("protected", 0)),
-                    "supersedes_id": raw.get("supersedes_id"),
-                    "created_at": raw["created_at"],
-                    "updated_at": raw["updated_at"],
-                }
+
+            # A Core restart or Memory-agent disconnect must never strand work.
+            # All startup repairs below run in one explicit transaction so a
+            # crash mid-startup can never leave a half-applied migration.
+            db.execute("BEGIN IMMEDIATE")
+            try:
                 db.execute(
                     """
-                    INSERT INTO memory_revisions(
-                        memory_id, action, snapshot_json, actor, created_at
-                    ) VALUES (?, 'migration-baseline', ?, 'schema-migration', ?)
-                    """,
-                    (
-                        raw["id"],
-                        json.dumps(snapshot, ensure_ascii=False, default=str),
-                        raw["updated_at"],
-                    ),
+                    UPDATE memory_inbox
+                    SET state = 'pending', notified_at = NULL, claimed_at = NULL,
+                        updated_at = datetime('now')
+                    WHERE state IN ('notified', 'claimed')
+                    """
                 )
-            # Repair the derived search index on every startup. The authoritative
-            # rows remain in `memories`, so an interrupted write cannot cause recall
-            # to silently lose otherwise valid records.
-            db.execute("DELETE FROM memories_fts")
-            db.execute(
-                """
-                INSERT INTO memories_fts(memory_id, title, content, tags)
-                SELECT id, title, content, replace(replace(tags_json, '[', ''), ']', '')
-                FROM memories
-                WHERE status = 'active'
-                """
-            )
-            db.execute(
-                "UPDATE jobs SET state = 'queued', progress = 'Recovered after restart' "
-                "WHERE state IN ('running', 'verifying')"
-            )
+                db.execute(
+                    """
+                    UPDATE research_missions
+                    SET state = CASE WHEN attempts >= 3 THEN 'failed' ELSE 'pending' END,
+                        notified_at = NULL, claimed_at = NULL,
+                        updated_at = datetime('now')
+                    WHERE state IN ('notified', 'claimed')
+                    """
+                )
+                # Confirmed long-term memories are protected from autonomous expiry or
+                # consolidation. They remain explicitly editable/forgettable by users.
+                db.execute(
+                    """
+                    UPDATE memories
+                    SET protected = 1, expires_at = NULL
+                    WHERE tier = 'long' AND confirmed = 1
+                    """
+                )
+                db.execute(
+                    """
+                    UPDATE memories
+                    SET last_confirmed_at = updated_at
+                    WHERE confirmed = 1 AND last_confirmed_at IS NULL
+                    """
+                )
+                # Seed one immutable baseline for pre-v2 rows. Re-running startup is
+                # idempotent, and subsequent changes append their own snapshots.
+                legacy_rows = db.execute(
+                    """
+                    SELECT m.* FROM memories m
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM memory_revisions r WHERE r.memory_id = m.id
+                    )
+                    """
+                ).fetchall()
+                for row in legacy_rows:
+                    raw = dict(row)
+                    try:
+                        tags = json.loads(raw.get("tags_json") or "[]")
+                    except (TypeError, ValueError):
+                        tags = []
+                    try:
+                        metadata = json.loads(raw.get("metadata_json") or "{}")
+                    except (TypeError, ValueError):
+                        metadata = {}
+                    snapshot = {
+                        "id": raw["id"],
+                        "kind": raw["kind"],
+                        "title": raw["title"],
+                        "content": raw["content"],
+                        "source": raw["source"],
+                        "confidence": raw["confidence"],
+                        "sensitivity": raw["sensitivity"],
+                        "tags": tags,
+                        "status": raw["status"],
+                        "confirmed": bool(raw["confirmed"]),
+                        "expires_at": raw.get("expires_at"),
+                        "tier": raw.get("tier") or "long",
+                        "session_id": raw.get("session_id"),
+                        "importance": raw.get("importance", 0.5),
+                        "metadata": metadata,
+                        "access_count": raw.get("access_count", 0),
+                        "last_accessed_at": raw.get("last_accessed_at"),
+                        "last_confirmed_at": raw.get("last_confirmed_at"),
+                        "protected": bool(raw.get("protected", 0)),
+                        "supersedes_id": raw.get("supersedes_id"),
+                        "created_at": raw["created_at"],
+                        "updated_at": raw["updated_at"],
+                    }
+                    db.execute(
+                        """
+                        INSERT INTO memory_revisions(
+                            memory_id, action, snapshot_json, actor, created_at
+                        ) VALUES (?, 'migration-baseline', ?, 'schema-migration', ?)
+                        """,
+                        (
+                            raw["id"],
+                            json.dumps(snapshot, ensure_ascii=False, default=str),
+                            raw["updated_at"],
+                        ),
+                    )
+                # Repair the derived search index on every startup. The authoritative
+                # rows remain in `memories`, so an interrupted write cannot cause recall
+                # to silently lose otherwise valid records.
+                db.execute("DELETE FROM memories_fts")
+                db.execute(
+                    """
+                    INSERT INTO memories_fts(memory_id, title, content, tags)
+                    SELECT id, title, content,
+                           replace(replace(tags_json, '[', ''), ']', '')
+                    FROM memories
+                    WHERE status = 'active'
+                    """
+                )
+                db.execute(
+                    "UPDATE jobs SET state = 'queued', progress = 'Recovered after restart' "
+                    "WHERE state IN ('running', 'verifying')"
+                )
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
 
     @staticmethod
     def _ensure_column(
@@ -332,7 +555,17 @@ class Database:
         self, statements: Sequence[tuple[str, Sequence[Any]]]
     ) -> list[int]:
         with self.connect() as db:
-            return [db.execute(sql, parameters).rowcount for sql, parameters in statements]
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                counts = [
+                    db.execute(sql, parameters).rowcount
+                    for sql, parameters in statements
+                ]
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+            db.execute("COMMIT")
+            return counts
 
     def _execute_sync(self, sql: str, parameters: Sequence[Any]) -> int:
         with self.connect() as db:

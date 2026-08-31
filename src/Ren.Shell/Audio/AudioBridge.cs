@@ -158,6 +158,19 @@ public sealed class AudioBridge : IAsyncDisposable
         PlaybackVisemeChanged?.Invoke(this, reset);
     }
 
+    /// <summary>Queue locally synthesized 16 kHz mono PCM for speaker playback.
+    /// The same WaveOut tap and viseme analyzer that animate the mouth for
+    /// XiaoZhi TTS observe this audio, so locally synthesized speech moves Ren's
+    /// mouth too. No-op while the bridge is stopped.</summary>
+    public void PlayLocalSamples(short[] samples)
+    {
+        if (samples.Length == 0)
+            return;
+        var bytes = new byte[samples.Length * 2];
+        Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
+        _playback?.AddSamples(bytes, 0, bytes.Length);
+    }
+
     public async Task StartAsync()
     {
         await _lifecycleLock.WaitAsync(_shutdown.Token);
@@ -175,7 +188,7 @@ public sealed class AudioBridge : IAsyncDisposable
             Interlocked.Exchange(ref _framesReceived, 0);
             _lastError = "";
             _session = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
-            _frames = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(40)
+            _frames = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(120)
             {
                 FullMode = BoundedChannelFullMode.DropOldest,
                 SingleReader = true,
@@ -205,14 +218,14 @@ public sealed class AudioBridge : IAsyncDisposable
 
                 _playback = new BufferedWaveProvider(new WaveFormat(OutputRate, 16, 1))
                 {
-                    BufferDuration = TimeSpan.FromSeconds(4),
-                    DiscardOnBufferOverflow = true,
+                    BufferDuration = TimeSpan.FromSeconds(20),
+                    DiscardOnBufferOverflow = false,
                 };
                 _output = new WaveOutEvent
                 {
                     DeviceNumber = outputDevice.DeviceNumber,
-                    DesiredLatency = 120,
-                    NumberOfBuffers = 3,
+                    DesiredLatency = 100,
+                    NumberOfBuffers = 4,
                 };
                 _output.Init(new PlaybackTapWaveProvider(_playback, AnalyzeRenderedAudio));
                 _output.Play();
@@ -297,9 +310,15 @@ public sealed class AudioBridge : IAsyncDisposable
         _socket = null;
         _aec?.Dispose();
         _aec = null;
-        _encoder = null;
-        _decoder = null;
-        _frames = null;
+        // Clear the frame channel and codecs under the capture lock so a
+        // lingering capture callback can never observe a non-null _frames
+        // with a null _encoder.
+        lock (_captureLock)
+        {
+            _frames = null;
+            _encoder = null;
+            _decoder = null;
+        }
         _session?.Dispose();
         _session = null;
         _stopping = false;
@@ -503,8 +522,7 @@ public sealed class AudioBridge : IAsyncDisposable
     }
 
     private static string PreferencesPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "Ren", "audio-devices.json");
+        Ren.Shell.Core.PortablePaths.DataDir, "audio-devices.json");
 
     private sealed record AudioPreferences(string InputName, string OutputName);
 

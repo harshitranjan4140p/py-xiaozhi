@@ -16,7 +16,8 @@ It does not copy a film character's artwork or voice.
   heart/star reactions are disabled.
 - Recorded multi-monitor rectangles, circles, arrows, underlines, labels, and
   spotlights for pointing without moving the portrait.
-- Continuous XiaoZhi voice with interruption and two separately paired agents.
+- Continuous XiaoZhi voice plus four separately paired Presence, Operator,
+  Memory, and Research agents.
 - A visible isolated Edge/Chrome profile for browser jobs.
 - Free no-key web search, public-page extraction, and multi-source research.
 - Local three-tier SQLite/FTS5 memory with automatic conversation capture,
@@ -44,9 +45,9 @@ It does not copy a film character's artwork or voice.
    A second launch reveals the existing control center instead of starting a
    duplicate copy.
 
-## Configure the two XiaoZhi agents
+## Configure the four XiaoZhi agents
 
-Create two different console agents. Both cloud-memory switches should be off,
+Create four different console agents. All cloud-memory switches should be off,
 and any existing cloud memory should be cleared. Current conversation context
 still works; durable facts are saved in Ren's local, reviewable memory instead.
 
@@ -68,6 +69,24 @@ still works; durable facts are saved in Ren's local, reviewable memory instead.
 5. Disable and clear memory.
 6. Leave external MCP-server fields empty.
 
+### Memory
+
+1. Name it `Ren Memory`.
+2. Select English. Its voice does not play through Ren.
+3. Choose a model with reliable device MCP/function tools.
+4. Paste all of `D:\Ren Ai\config\personas\memory.md` into Role Introduction.
+5. Disable and clear memory.
+6. Leave external MCP-server fields empty.
+
+### Research
+
+1. Name it `Ren Research`.
+2. Select English. Its voice does not play through Ren.
+3. Choose a model with reliable device MCP/function tools.
+4. Paste all of `D:\Ren Ai\config\personas\research.md` into Role Introduction.
+5. Disable and clear memory.
+6. Leave external MCP-server fields empty.
+
 ### Pairing
 
 1. Start Ren, right-click the Ren tray icon, and select **Settings and
@@ -75,14 +94,18 @@ still works; durable facts are saved in Ren's local, reviewable memory instead.
 2. Request a Presence code and enter that six-digit code in the Presence
    agent's XiaoZhi console page.
 3. Request a different Operator code and bind it to the Operator agent.
-4. Wait for Presence to show `[ONLINE]` and Operator to show `[READY] Operator
+4. Request a third Memory code and bind it to the Ren Memory agent.
+5. Request a fourth Research code and bind it to the Ren Research agent.
+6. Wait for Presence to show `[ONLINE]`, Operator to show `[READY] Operator
    connected; background tools ready`. The cards also show vision readiness
-   and the number/name of verified MCP tool calls. Do not reset an identity
+   and Memory to show `[READY] Memory connected; curation tools ready`. The
+   Research card must show `[READY] Research connected; continuous missions ready`.
+   The cards also show the number/name of verified MCP tool calls. Do not reset an identity
    just to reconnect; Reset intentionally creates a new device and therefore
    needs a new six-digit code.
 
-Whenever the local role files change, copy and paste both role introductions
-again in the console, save both agents, and reconnect them. Pairing does not
+Whenever the local role files change, copy and paste all four role introductions
+again in the console, save all four agents, and reconnect them. Pairing does not
 automatically update a console agent's role introduction.
 
 This build changes Operator dispatch to a finalized manual turn followed by
@@ -106,8 +129,8 @@ automatic monitor movement.
   controls. The character itself never opens a settings box.
 - Voice starts automatically when Presence is connected. Press `Win+Shift+R`
   to pause/resume listening or interrupt a reply.
-- Press `F10` to hide/show Ren globally. On keyboards whose F-row defaults to
-  media controls, press `Fn+F10`.
+- Press `Win+Shift+F10` to hide/show Ren globally. Press `Escape` to clear
+  on-screen annotation overlays.
 - Decoded XiaoZhi PCM continuously blends the opening, width, and pucker of one
   painted mouth. The same upper/lower lip artwork separates around a shaded mouth
   cavity with restrained teeth/tongue detail, so the character never changes to a
@@ -181,7 +204,7 @@ No API key, signup, or offline model is needed.
    Scrapling adaptive extraction to read public pages without opening a browser
    window. It does not bypass sign-ins, CAPTCHAs, or access controls.
 3. For interactive work, Operator opens a visible isolated Edge profile stored
-   under `%LOCALAPPDATA%\Ren\browser-profile`. Sign into sites in that window
+   under `%REN_DATA%\browser-profile`. Sign into sites in that window
    only if you want Ren's isolated browser to retain that session.
 4. Full autonomy is enabled: navigation, browser clicks, form filling, Back,
    app opening, and Windows input run immediately without an approval prompt.
@@ -208,7 +231,7 @@ The Memory tab shows each record's `short`, `medium`, or `long` tier. Confirmed
 long-term records are protected from autonomous edits or forgetting. A user can
 still explicitly forget a selected record through the control center.
 
-Artifacts created by Operator live under `%LOCALAPPDATA%\Ren\workspace` and can
+Artifacts created by Operator live under `%REN_DATA%\workspace` and can
 be opened through the normal Windows application. `ren.sandbox.run` is available
 only when Docker Desktop's engine is running. It limits CPU, RAM, PIDs and time,
 mounts only the Ren workspace, makes the container filesystem read-only, and
@@ -236,11 +259,12 @@ reports the unavailable sandbox; it never silently runs the same code on Windows
    should use the local history/lineage tools and distinguish the old value from
    the current one. Ask Ren to restore it only if you want to test rollback.
 
-Memory setup requires no additional account, embedding service, or local model.
+Memory curation uses the third XiaoZhi agent but requires no additional account,
+embedding service, or local model.
 Keep XiaoZhi cloud memory disabled: Ren's SQLite ledger is the authoritative copy.
-The role introductions make Presence query bounded local context when continuity
-matters and make Operator retain evidence-backed outcomes without duplicating
-every transcript line.
+The role introductions make Presence query bounded local context on meaningful
+turns, Operator retrieve related context before dependent work, and Memory
+extract evidence-backed facts without duplicating every transcript line.
 
 Ren also performs deterministic evidence-preserving reflection after completed
 turns. Direct requests to remember, preferred names, and clear likes/dislikes
@@ -256,10 +280,6 @@ setting. It is enabled by default with an 18+ self-attestation and stated age 19
 Saving the control writes a Windows-user-protected local preference. Presence
 can read it through `ren.preferences.status`; the setting affects conversation
 only and never changes tool permissions.
-
-No local text model is installed in this release. The same tab reports that
-state explicitly so a future OpenAI-compatible endpoint cannot be mistaken for
-an active model.
 
 ## Boundaries
 

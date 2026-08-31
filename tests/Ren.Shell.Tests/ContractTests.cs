@@ -280,6 +280,20 @@ public sealed class ContractTests
         Assert.Contains("[\"rectangle\", \"circle\", \"arrow\"", tools);
     }
 
+    [Fact]
+    public void DesktopInput_ParsesAliasesAndDigits()
+    {
+        // Parse the aliases without injecting real keystrokes into the host.
+        Assert.Equal(System.Windows.Forms.Keys.ControlKey, DesktopInputService.ParseKey("ctrl"));
+        Assert.Equal(System.Windows.Forms.Keys.Menu, DesktopInputService.ParseKey("alt"));
+        Assert.Equal(System.Windows.Forms.Keys.D1, DesktopInputService.ParseKey("1"));
+        Assert.Equal(System.Windows.Forms.Keys.Enter, DesktopInputService.ParseKey("enter"));
+        Assert.Equal(System.Windows.Forms.Keys.Space, DesktopInputService.ParseKey("space"));
+        Assert.Equal(System.Windows.Forms.Keys.Tab, DesktopInputService.ParseKey("tab"));
+        Assert.Equal(System.Windows.Forms.Keys.LWin, DesktopInputService.ParseKey("win"));
+        Assert.Throws<ArgumentException>(() => DesktopInputService.ParseKey("not-a-key"));
+    }
+
     private static string FindRepositoryRoot()
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory);

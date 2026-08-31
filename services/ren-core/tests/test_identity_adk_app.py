@@ -10,12 +10,14 @@ from ren_core.models import AgentRole, JobRecord
 from ren_core.xiaozhi.identity import IdentityStore
 
 
-def test_two_roles_have_distinct_protected_identities(tmp_path: Path) -> None:
+def test_four_roles_have_distinct_protected_identities(tmp_path: Path) -> None:
     store = IdentityStore(tmp_path)
     presence = store.get_or_create(AgentRole.PRESENCE)
     operator = store.get_or_create(AgentRole.OPERATOR)
-    assert presence.device_id != operator.device_id
-    assert presence.client_id != operator.client_id
+    memory = store.get_or_create(AgentRole.MEMORY)
+    research = store.get_or_create(AgentRole.RESEARCH)
+    assert len({presence.device_id, operator.device_id, memory.device_id, research.device_id}) == 4
+    assert len({presence.client_id, operator.client_id, memory.client_id, research.client_id}) == 4
     raw = (tmp_path / "presence.identity").read_bytes()
     assert presence.hmac_key.encode() not in raw
     assert store.get_or_create(AgentRole.PRESENCE) == presence
@@ -42,9 +44,14 @@ def test_health_endpoint_without_external_pairing(tmp_path: Path) -> None:
         assert response.status_code == 200
         body = response.json()
         assert body["status"] == "ok"
-        assert set(body["agents"]) == {"presence", "operator"}
+        assert set(body["agents"]) == {"presence", "operator", "memory", "research"}
         assert body["experience"]["adult_mode"]["enabled"] is True
         assert body["experience"]["adult_mode"]["stated_age"] == 19
+        research = client.get("/api/v1/research/status")
+        assert research.status_code == 200
+        assert research.json()["topics"] == 2
+        topics = client.get("/api/v1/research/topics")
+        assert len(topics.json()) == 2
 
 
 def test_adult_mode_api_is_local_and_conversation_only(tmp_path: Path) -> None:
@@ -53,7 +60,6 @@ def test_adult_mode_api_is_local_and_conversation_only(tmp_path: Path) -> None:
         current = client.get("/api/v1/preferences")
         assert current.status_code == 200
         assert current.json()["adult_mode"]["scope"] == "conversation-only"
-        assert current.json()["future_local_model"]["active"] is False
 
         updated = client.put(
             "/api/v1/preferences/adult-mode",

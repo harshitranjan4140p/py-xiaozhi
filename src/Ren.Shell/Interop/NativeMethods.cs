@@ -14,11 +14,13 @@ internal static class NativeMethods
     // RegisterHotKey application IDs must stay in the 0x0000-0xBFFF range.
     public const int HotkeyId = 0x5245;
     public const int VisibilityHotkeyId = HotkeyId + 1;
+    public const int OverlayClearHotkeyId = HotkeyId + 2;
     public const uint ModWin = 0x0008;
     public const uint ModShift = 0x0004;
     public const uint ModNoRepeat = 0x4000;
     public const uint VkR = 0x52;
     public const uint VkF10 = 0x79;
+    public const uint VkEscape = 0x1B;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect
@@ -29,6 +31,13 @@ internal static class NativeMethods
         public int Bottom;
         public int Width => Math.Max(0, Right - Left);
         public int Height => Math.Max(0, Bottom - Top);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Point
+    {
+        public int X;
+        public int Y;
     }
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -68,6 +77,10 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetCursorPos(out Point point);
 
     [DllImport("user32.dll")]
     public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, nuint extraInfo);

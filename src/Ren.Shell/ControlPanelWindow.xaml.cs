@@ -54,7 +54,21 @@ public partial class ControlPanelWindow : Window
             NativeMethods.SetWindowDisplayAffinity(handle, NativeMethods.WdaExcludeFromCapture);
         };
         ApprovalsList.SelectionChanged += (_, _) => ShowApproval();
-        Closing += (_, args) => { args.Cancel = true; Hide(); };
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible)
+                _ = RefreshAsync();
+        };
+        Closing += (_, args) =>
+        {
+            // Only cancel closing for a hide. During a real application
+            // shutdown the panel must let the window close, otherwise WPF
+            // aborts the shutdown and leaves a broken zombie process.
+            if (System.Windows.Application.Current is App app && app.IsShuttingDown)
+                return;
+            args.Cancel = true;
+            Hide();
+        };
     }
 
     public async Task RefreshAsync()
@@ -114,6 +128,8 @@ public partial class ControlPanelWindow : Window
         {
             { State: "error" } => ("[ERROR] Pairing or connection needs attention", MediaColor.FromRgb(255, 128, 112)),
             { Role: "operator", Connected: true, ToolsReady: true } => ("[READY] Operator connected; background tools ready", MediaColor.FromRgb(91, 232, 175)),
+            { Role: "memory", Connected: true, ToolsReady: true } => ("[READY] Memory connected; curation tools ready", MediaColor.FromRgb(91, 232, 175)),
+            { Role: "research", Connected: true, ToolsReady: true } => ("[READY] Research connected; continuous missions ready", MediaColor.FromRgb(91, 232, 175)),
             { Connected: true, ToolsReady: true } => ("[ONLINE] Presence connected; conversation tools ready", MediaColor.FromRgb(91, 232, 175)),
             { Connected: true } => ("[ONLINE] Connected; waiting for tool handshake", MediaColor.FromRgb(123, 220, 255)),
             { Paired: true, DesiredConnected: true } => ("[RECONNECTING] Paired; retrying connection", MediaColor.FromRgb(255, 215, 112)),
@@ -122,17 +138,17 @@ public partial class ControlPanelWindow : Window
             _ => ("[SETUP] Not paired", MediaColor.FromRgb(255, 151, 128)),
         };
         var code = agent.Code is null ? (agent.Paired ? "Pairing complete" : "Code: ------") : $"Code: {agent.Code}";
-        var device = agent.Role == "operator"
+        var device = agent.Role is "operator" or "memory" or "research"
             ? $"Device {agent.DeviceId} | Vision {(agent.VisionReady ? "ready" : "metadata only")} | Tool calls {agent.McpToolCalls}"
             : $"Device {agent.DeviceId} | Vision {(agent.VisionReady ? "ready" : "metadata only")} | Heard {agent.SttMessages}";
         _consoleUrl = agent.AuthorizationUrl;
-        var isPresence = agent.Role == "presence";
-        var stateText = isPresence ? PresenceState : OperatorState;
-        var messageText = isPresence ? PresenceMessage : OperatorMessage;
-        var codeText = isPresence ? PresenceCode : OperatorCode;
-        var deviceText = isPresence ? PresenceDevice : OperatorDevice;
-        var pairButton = isPresence ? PresencePairButton : OperatorPairButton;
-        var connectButton = isPresence ? PresenceConnectButton : OperatorConnectButton;
+        var (stateText, messageText, codeText, deviceText, pairButton, connectButton) = agent.Role switch
+        {
+            "presence" => (PresenceState, PresenceMessage, PresenceCode, PresenceDevice, PresencePairButton, PresenceConnectButton),
+            "memory" => (MemoryState, MemoryMessage, MemoryCode, MemoryDevice, MemoryPairButton, MemoryConnectButton),
+            "research" => (ResearchState, ResearchMessage, ResearchCode, ResearchDevice, ResearchPairButton, ResearchConnectButton),
+            _ => (OperatorState, OperatorMessage, OperatorCode, OperatorDevice, OperatorPairButton, OperatorConnectButton),
+        };
         stateText.Text = status;
         stateText.Foreground = new SolidColorBrush(color);
         var diagnostic = agent.Message;
@@ -140,6 +156,14 @@ public partial class ControlPanelWindow : Window
             diagnostic = string.IsNullOrWhiteSpace(agent.LastToolName)
                 ? "Ready; waiting for the first verified Operator tool call."
                 : $"Last verified tool call: {agent.LastToolName}";
+        if (string.IsNullOrWhiteSpace(diagnostic) && agent.Role == "memory" && agent.ToolsReady)
+            diagnostic = string.IsNullOrWhiteSpace(agent.LastToolName)
+                ? "Ready; waiting for durable memory inbox work."
+                : $"Last curation tool call: {agent.LastToolName}";
+        if (string.IsNullOrWhiteSpace(diagnostic) && agent.Role == "research" && agent.ToolsReady)
+            diagnostic = string.IsNullOrWhiteSpace(agent.LastToolName)
+                ? "Ready; waiting for a bounded watch-topic mission."
+                : $"Last research tool call: {agent.LastToolName}";
         messageText.Text = diagnostic;
         messageText.Visibility = string.IsNullOrWhiteSpace(diagnostic) ? Visibility.Collapsed : Visibility.Visible;
         codeText.Text = code;
@@ -154,8 +178,12 @@ public partial class ControlPanelWindow : Window
     {
         PresenceState.Text = "[OFFLINE] Ren Core is not responding";
         OperatorState.Text = "[OFFLINE] Ren Core is not responding";
+        MemoryState.Text = "[OFFLINE] Ren Core is not responding";
+        ResearchState.Text = "[OFFLINE] Ren Core is not responding";
         PresenceState.Foreground = MediaBrushes.OrangeRed;
         OperatorState.Foreground = MediaBrushes.OrangeRed;
+        MemoryState.Foreground = MediaBrushes.OrangeRed;
+        ResearchState.Foreground = MediaBrushes.OrangeRed;
     }
 
     private void ShowPreferences(PreferenceStatus? preferences)
@@ -163,7 +191,6 @@ public partial class ControlPanelWindow : Window
         if (preferences is null)
         {
             AdultModeState.Text = "Adult-mode status is unavailable.";
-            LocalModelState.Text = "Local-model status is unavailable.";
             return;
         }
         AdultModeToggle.IsChecked = preferences.AdultMode.Enabled;
@@ -176,9 +203,6 @@ public partial class ControlPanelWindow : Window
         AdultModeState.Foreground = preferences.AdultMode.Enabled
             ? MediaBrushes.LightGreen
             : MediaBrushes.Gold;
-        LocalModelState.Text = preferences.FutureLocalModel.Active
-            ? "[ACTIVE] A local text model endpoint is connected."
-            : $"[NOT ACTIVE] {preferences.FutureLocalModel.Detail}";
     }
 
     private void RefreshAudioDeviceList()
@@ -360,13 +384,15 @@ public partial class ControlPanelWindow : Window
 
     private void CoreEventReceived(object? sender, CoreEvent message)
     {
-        if (message.Type is "xiaozhi.state" or "approval.requested" or "approval.decided" or "job.updated" or "timer.updated" or "timer.fired" or "memory.proposed" or "preferences.updated" or "core.connection")
+        if (!IsVisible)
+            return;
+        if (message.Type is "xiaozhi.state" or "approval.requested" or "approval.decided" or "job.updated" or "timer.updated" or "timer.fired" or "memory.proposed" or "memory.curated" or "research.mission" or "research.finding" or "preferences.updated" or "core.connection")
             Dispatcher.InvokeAsync(RefreshAsync);
     }
 
     private void OpenConsoleClicked(object sender, RoutedEventArgs e) => Open(_consoleUrl);
     private void OpenGuideClicked(object sender, RoutedEventArgs e) => Open(FindWorkspaceFile("docs", "XIAOZHI_SETUP.md") ?? _consoleUrl);
-    private void OpenDataClicked(object sender, RoutedEventArgs e) => Open(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Ren"));
+    private void OpenDataClicked(object sender, RoutedEventArgs e) => Open(PortablePaths.DataDir);
     private async void RefreshClicked(object sender, RoutedEventArgs e) => await RefreshAsync();
     private async void MemorySearchClicked(object sender, RoutedEventArgs e) => MemoriesList.ItemsSource = await _core.GetMemoriesAsync(MemoryQuery.Text) ?? [];
     private async void ConfirmMemoryClicked(object sender, RoutedEventArgs e)

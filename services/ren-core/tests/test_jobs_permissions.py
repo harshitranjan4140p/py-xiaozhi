@@ -204,7 +204,7 @@ def test_presence_cannot_change_windows_state() -> None:
 
 def test_full_control_allows_both_roles_without_confirmation() -> None:
     engine = PermissionEngine(PermissionSettings(full_control=True))
-    for role in AgentRole:
+    for role in (AgentRole.PRESENCE, AgentRole.OPERATOR):
         for tool_name, arguments in (
             ("ren.input.click", {"process": "notepad.exe"}),
             ("ren.browser.type", {"process": "msedge.exe"}),
@@ -242,6 +242,7 @@ async def test_role_tool_layers(tmp_path: Path) -> None:
     presence_tools = await router.list_tools(AgentRole.PRESENCE)
     presence = {tool["name"] for tool in presence_tools}
     operator = {tool["name"] for tool in await router.list_tools(AgentRole.OPERATOR)}
+    research = {tool["name"] for tool in await router.list_tools(AgentRole.RESEARCH)}
     assert "ren.avatar.point" in presence
     assert "ren.avatar.act" in presence
     assert "ren.avatar.act" in operator
@@ -267,7 +268,36 @@ async def test_role_tool_layers(tmp_path: Path) -> None:
         "ren.system.specs",
         "ren.system.performance",
         "ren.system.processes",
+        "ren.screen.activity",
+        "ren.github.search",
+        "ren.github.inspect",
+        "ren.capabilities.status",
+        "ren.capabilities.assess",
+        "ren.capabilities.ensure",
+        "ren.codex.runs",
+        "ren.codex.self_edit",
+        "ren.codex.rollback",
     } <= operator
+    assert {
+        "ren.research.missions.claim",
+        "ren.research.missions.complete",
+        "ren.research.missions.fail",
+        "ren.research.collect",
+        "ren.web.search",
+        "ren.web.extract",
+        "ren.github.search",
+        "ren.github.inspect",
+    } <= research
+    assert not {
+        "ren.capabilities.ensure",
+        "ren.codex.run",
+        "ren.codex.self_edit",
+        "ren.apps.open",
+        "ren.input.click",
+        "ren.notification.show",
+        "ren.memory.context",
+        "ren.research.watch.add",
+    }.intersection(research)
     schemas = {tool["name"]: tool for tool in presence_tools}
     assert schemas["ren.screen.analyze"]["inputSchema"]["properties"]["display"]["default"] == "virtual"
     assert schemas["ren.avatar.point"]["inputSchema"]["properties"]["highlight"]["default"] is True
@@ -296,7 +326,64 @@ async def test_role_tool_layers(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_job_claim_includes_bounded_memory_packet(tmp_path: Path) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    events = EventHub()
+    director = JobDirector(database, events)
+    memory = MemoryStore(database)
+    await memory.remember(
+        MemoryCreate(
+            kind=MemoryKind.SEMANTIC,
+            title="Aurora stack",
+            content="Aurora uses a local SQLite memory ledger.",
+            confirmed=True,
+        ),
+        actor="test",
+        memory_key="projects.aurora.stack",
+    )
+    job = await director.create(JobCreate(goal="Continue the Aurora memory upgrade"))
+    await director.transition(job.id, JobState.RUNNING, "Dispatched to Operator")
+    await director._event(job.id, "operator_dispatch_started", {})
+    router = RenToolRouter(
+        director,
+        memory,
+        TimerService(database, events),
+        events,
+        PermissionEngine(PermissionSettings(full_control=True)),
+        tmp_path / "browser-profile",
+    )
+
+    response = await router.call_tool(AgentRole.OPERATOR, "ren.jobs.claim", {})
+    payload = json.loads(response["content"][0]["text"])
+    assert payload["state"] == "claimed"
+    packet = payload["memory_packet"]
+    keys = {item.get("memory_key") for item in packet["memories"]}
+    assert "projects.aurora.stack" in keys
+
+    context_response = await router.call_tool(
+        AgentRole.OPERATOR, "ren.jobs.context", {"job_id": job.id}
+    )
+    context_payload = json.loads(context_response["content"][0]["text"])
+    assert "memory_packet" in context_payload
+    await router.close()
+
+
+@pytest.mark.asyncio
 async def test_context_provider_combines_memory_and_durable_work(tmp_path: Path) -> None:
+    class FakeResearchDirector:
+        async def context(self, query: str, *, limit: int) -> dict:
+            return {
+                "durable": True,
+                "items": [
+                    {
+                        "id": "finding-1",
+                        "title": "Aurora memory research",
+                        "source_urls": ["https://example.com/research"],
+                    }
+                ],
+            }
+
     database = Database(tmp_path / "ren.db")
     await database.initialize()
     events = EventHub()
@@ -320,6 +407,7 @@ async def test_context_provider_combines_memory_and_durable_work(tmp_path: Path)
         events,
         PermissionEngine(PermissionSettings(full_control=True)),
         tmp_path / "browser-profile",
+        research_director=FakeResearchDirector(),  # type: ignore[arg-type]
     )
 
     response = await router.call_tool(
@@ -328,9 +416,11 @@ async def test_context_provider_combines_memory_and_durable_work(tmp_path: Path)
         {"query": "Aurora memory", "source": "auto", "limit": 6},
     )
     payload = json.loads(response["content"][0]["text"])
-    assert payload["provider_model"] == "bounded-local-context-v1"
+    assert payload["provider_model"] == "bounded-local-context-v2"
+    assert payload["providers"]["desktop"]["volatile"] is True
     assert payload["providers"]["memory"]["memories"][0]["memory_key"] == "projects.aurora.stack"
     assert payload["providers"]["work"]["items"][0]["id"] == job.id
+    assert payload["providers"]["research"]["items"][0]["id"] == "finding-1"
     await router.close()
 
 
@@ -451,7 +541,7 @@ async def test_full_control_exposes_control_tools_to_both_roles(tmp_path: Path) 
         tmp_path / "browser-profile",
     )
 
-    for role in AgentRole:
+    for role in (AgentRole.PRESENCE, AgentRole.OPERATOR):
         tools = {tool["name"] for tool in await router.list_tools(role)}
         assert {"ren.apps.open", "ren.input.click", "ren.input.type", "ren.browser.click"} <= tools
         assert {
@@ -461,8 +551,27 @@ async def test_full_control_exposes_control_tools_to_both_roles(tmp_path: Path) 
             "ren.memory.statistics",
             "ren.workspace.write",
             "ren.sandbox.status",
+            "ren.capabilities.assess",
+            "ren.capabilities.ensure",
+            "ren.codex.self_edit",
         } <= tools
         assert "ren.jobs.request_approval" not in tools
+
+    memory_tools = {
+        tool["name"] for tool in await router.list_tools(AgentRole.MEMORY)
+    }
+    assert {
+        "ren.context.query",
+        "ren.memory.inbox.claim",
+        "ren.memory.inbox.complete",
+        "ren.memory.briefing",
+    } <= memory_tools
+    assert {
+        "ren.apps.open",
+        "ren.input.click",
+        "ren.browser.click",
+        "ren.jobs.delegate",
+    }.isdisjoint(memory_tools)
 
     browser_schema = {
         tool["name"]: tool for tool in await router.list_tools(AgentRole.OPERATOR)

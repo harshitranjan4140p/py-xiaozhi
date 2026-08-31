@@ -1,5 +1,9 @@
 [app]
 name = "Ren"
+# Ren keeps all local state (ren.db, identities, workspace, browser profile,
+# temp) in a project-local "data" folder by default, never on the system
+# drive. Override with the REN_DATA_DIR environment variable or here:
+# data_dir = "D:\\Ren Ai\\data"
 language = "en-IN"
 region = "IN"
 timezone = "Asia/Kolkata"
@@ -17,6 +21,8 @@ auto_connect = true
 reconnect_max_seconds = 30
 presence_enabled = true
 operator_enabled = true
+memory_enabled = true
+research_enabled = true
 
 [presence]
 display_name = "Ren"
@@ -31,11 +37,78 @@ owns_microphone = false
 owns_speaker = false
 silent = true
 
+[memory_agent]
+display_name = "Ren Memory"
+auto_reconnect = true
+owns_microphone = false
+owns_speaker = false
+silent = true
+
+[research_agent]
+display_name = "Ren Research"
+auto_reconnect = true
+owns_microphone = false
+owns_speaker = false
+silent = true
+
+[research]
+# Research runs an uninterrupted one-mission-after-another chain while Ren Core,
+# the network, XiaoZhi, and the separately paired Research agent are available.
+enabled = true
+continuous = true
+handoff_seconds = 5
+interval_minutes = 0
+daily_mission_limit = 0
+max_sources = 6
+notification_threshold = 0.82
+# 0 means every finding above the threshold may notify outside quiet hours.
+daily_notification_limit = 0
+quiet_start_hour = 22
+quiet_end_hour = 8
+topics = [
+  "Choose a fresh useful research direction from the supplied privacy-filtered user interest profile",
+  "Ren AI reliability, safe autonomy, memory, and proactive agent architecture",
+]
+
 [memory]
 backend = "sqlite_fts5"
 confirm_sensitive = true
 store_screenshots = false
 default_ttl_days = 0
+
+[files]
+# Approved absolute roots for ren.files.* user-file browsing and editing.
+# Empty means the Windows user profile plus the Ren project folder.
+roots = []
+
+[antigravity]
+# Google Antigravity CLI (agy) engine for autonomous company/quality cycles.
+# Leave executable empty to auto-detect agy on PATH or in .tools\agy.
+executable = ""
+model = ""
+effort = ""
+print_timeout_seconds = 900
+auto_approve = true
+sandbox = false
+
+[autocompany]
+# Ren's autonomous company and project-quality loop.
+enabled = true
+# dry_run restricts cycles to read-only audits until you enable real edits.
+dry_run = true
+cycle_interval_seconds = 1800
+max_consecutive_errors = 3
+quiet_start_hour = 22
+quiet_end_hour = 8
+# Never push to remote repositories unless you explicitly set this to true.
+push_allowed = false
+# Project folders registered automatically on startup (also addable by voice).
+project_roots = []
+missions = [
+  "Ideate and build a small useful game or creative tool",
+  "Ideate and build a small SaaS or web application",
+  "Create content and marketing assets for Ren projects",
+]
 
 [adult_mode]
 # Local, self-attested conversation preference. This does not grant tools or
@@ -56,5 +129,5 @@ sensitive_processes = []
 [overlay]
 enabled = true
 click_through = true
-exclude_from_capture = true
+exclude_from_capture = false
 default_ttl_seconds = 8

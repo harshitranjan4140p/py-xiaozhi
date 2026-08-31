@@ -1,6 +1,6 @@
 # Open-source reference decisions
 
-Research snapshot: 24 August 2026. Ren adapts architecture patterns from these
+Research snapshot: 30 August 2026. Ren adapts architecture patterns from these
 projects; it does not vendor their complete runtimes or character assets.
 
 ## Hermes Agent
@@ -97,6 +97,25 @@ policy, personas, and executable tools never rewrite themselves. The cookbook's
 corrective-RAG, citations, shared-memory, and MCP-routing examples remain design
 references rather than an extra runtime dependency.
 
+## Auto Company and Antigravity CLI
+
+- Repository: https://github.com/maxmiksa/auto-company
+- Antigravity CLI headless docs: https://antigravity.google/docs/cli/headless/
+- Antigravity CLI repository: https://github.com/google-antigravity/antigravity-cli
+
+Auto Company runs a 24/7 loop of expert-persona agent squads with a single
+Markdown consensus file as cross-cycle memory. Ren adapts the operating model
+natively instead of running the upstream bash loop in WSL: the same forced
+convergence (ideate, pre-mortem GO/NO-GO, execute, no discussion-only cycles),
+a consensus file under Ren's own data folder, squad personas, and circuit
+breakers. Ren executes cycles through the Google Antigravity CLI in headless
+print mode with the machine's cached Google sign-in, so no API keys flow
+through Ren. Ren keeps its own boundaries that upstream delegates to the
+engine: registered project roots only, branch-per-cycle git policy, local
+commits only, verification before completion, guardrail text in every prompt,
+and a full audit trail. The 14 upstream personas and 30 skills remain credited
+references; Ren ships a compact squad subset.
+
 ## Deliberate exclusions
 
 - No CAPTCHA solving, stealth fingerprinting, residential proxying, or bypass of
@@ -105,3 +124,61 @@ references rather than an extra runtime dependency.
 - No local LLM/VLM or heavy parsing model while Ren runs.
 - No host command runner described as a sandbox. Docker containment is the only
   code-execution boundary, and it fails closed when unavailable.
+
+## Microsoft OmniParser
+
+- Repository: https://github.com/microsoft/omniparser
+- Paper (vision grounding for GUI agents): https://arxiv.org/abs/2408.00203
+- Models: https://huggingface.co/microsoft/OmniParser-v2.0
+
+OmniParser converts a screenshot into structured, labeled, interactable UI
+elements so a vision model can ground actions on the correct regions. It is the
+strongest known reference for the pure-vision path. Ren does not run it: it
+requires a local VLM, which violates Ren's no-local-models boundary, and Ren's
+UIA-first control already returns named controls and stable targets without a
+round-trip through a vision model. Ren keeps the door open: screenshots remain
+ephemeral and are only used as cloud-agent context today, but if a future Ren
+ever introduces a vision-capable cloud agent, OmniParser's YOLOv9-E interactable
+detector plus icon-captioning pipeline is the approved grounding reference for
+that upgrade path.
+
+## Humanizer
+
+- Repository: https://github.com/blader/humanizer
+- Pattern source: https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing
+
+Humanizer is an agent skill that rewrites AI-sounding prose using 35 patterns
+maintained by Wikipedia's WikiProject AI Cleanup. Ren adopts the pattern list as
+a review checklist for the written artifacts Ren produces (memory briefings,
+research findings, job results) and as a tone guard for the Presence persona
+contract, so Ren's speech avoids slop tics such as false ranges, filler,
+over-agreement, and formulaic structure. Ren does not vendor the skill: Presence
+is voice-first and persona-driven, and the persona contract already bans
+announcing mood, over-agreeing, and sycophancy; the pattern list remains a
+curation reference rather than a runtime prompt.
+
+## Stop Slop
+
+- Repository: https://github.com/hardikpandya/stop-slop
+
+Stop Slop is a smaller companion skill that bans slop phrases, structural
+clichés, and rhythm failures with a five-axis scoring rubric. Ren studied it
+alongside Humanizer and keeps its shorter rule set as the default anti-slop
+review for research and memory text. Ren does not import either skill file into
+the runtime; the curated phrases list may be folded into the Memory and Research
+persona contracts when a future revision refreshes those documents.
+
+## Writer Persona
+
+- Repository: https://github.com/cosmos-makers/writer-persona
+
+Writer Persona extracts a writing persona from real messages, then measures how
+well an AI reproduces that voice using an eight-axis stylometric rubric with a
+self-similarity ceiling and information-isolated backtests. Ren adopts the
+measurement ideas, not the tool: Ren's mood engine and seeded opinions are
+already deterministic and locally verifiable, and the memory system's
+evidence-preserving growth loop is the analogue of the backtest (records only
+change on user or Research evidence, with a full supersession trail). The
+self-similarity ceiling concept is recorded as the correct answer to "how
+consistent should Ren sound", and the information-isolation rule mirrors Ren's
+rule that Research never sees personal conversation content.

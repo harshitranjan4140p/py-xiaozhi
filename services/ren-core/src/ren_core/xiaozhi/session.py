@@ -29,6 +29,31 @@ class ToolProvider(Protocol):
 JsonHandler = Callable[[AgentRole, dict[str, Any]], Awaitable[None]]
 AudioHandler = Callable[[AgentRole, bytes], Awaitable[None]]
 
+ROLE_INSTRUCTIONS = {
+    AgentRole.PRESENCE: (
+        "Ren's local memory is authoritative and is never sent to you automatically. "
+        "At the start of every meaningful turn, call ren.context.query with the current "
+        "topic before answering or acting. It returns stored facts, durable jobs, volatile "
+        "desktop activity, cited research, and Ren's own persona block."
+    ),
+    AgentRole.OPERATOR: (
+        "Ren's local memory is authoritative and is never sent to you automatically. "
+        "ren.jobs.claim returns the full job plus a bounded local memory packet for its "
+        "goal. Before planning, call ren.context.query with the job goal whenever prior "
+        "decisions, preferences, or procedures could matter."
+    ),
+    AgentRole.MEMORY: (
+        "Every internal trigger must begin with ren.memory.inbox.claim. Inspect each item "
+        "with ren.context.query or the memory read tools before proposing, and finish every "
+        "claimed batch with ren.memory.inbox.complete."
+    ),
+    AgentRole.RESEARCH: (
+        "Each ren.research.missions.claim returns the assigned query, a privacy-filtered "
+        "interest profile, and previous findings. Research only that mission and finish "
+        "through ren.research.missions.complete or fail."
+    ),
+}
+
 
 class XiaoZhiSession:
     def __init__(
@@ -316,6 +341,7 @@ class XiaoZhiSession:
                     "protocolVersion": "2024-11-05",
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": f"ren-{self.role.value}", "version": "0.1.0"},
+                    "instructions": ROLE_INSTRUCTIONS[self.role],
                 }
             elif method == "tools/list":
                 result = {"tools": await self.tools.list_tools(self.role)}

@@ -1,0 +1,24 @@
+services:
+  ren-whatsapp:
+    build: .
+    image: ren-whatsapp-sidecar:0.1.0
+    container_name: ren-whatsapp
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8771:8771"
+    environment:
+      REN_CONNECTOR_TOKEN: "${REN_CONNECTOR_TOKEN:?Set REN_CONNECTOR_TOKEN in .runtime.env}"
+    volumes:
+      - ren-whatsapp-session:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 1g
+
+volumes:
+  ren-whatsapp-session:

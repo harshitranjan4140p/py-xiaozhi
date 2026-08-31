@@ -55,7 +55,11 @@ class AdultModePreference:
 class PreferenceStore:
     """Small DPAPI-protected store for local user experience preferences."""
 
-    def __init__(self, path: Path, defaults: AdultModeSettings) -> None:
+    def __init__(
+        self,
+        path: Path,
+        defaults: AdultModeSettings,
+    ) -> None:
         self.path = path
         self._lock = asyncio.Lock()
         self._adult_mode = AdultModePreference(
@@ -89,18 +93,12 @@ class PreferenceStore:
                     self._load_error = str(exc)
             self._write()
 
+    def adult_mode_enabled(self) -> bool:
+        return self._adult_mode.enabled
+
     def status(self) -> dict[str, Any]:
         return {
             "adult_mode": self._adult_mode.status(),
-            "future_local_model": {
-                "installed_by_ren": False,
-                "configured": False,
-                "active": False,
-                "detail": (
-                    "No local model is installed or connected. A future "
-                    "OpenAI-compatible endpoint can be added separately."
-                ),
-            },
             "load_error": self._load_error,
         }
 
@@ -118,7 +116,9 @@ class PreferenceStore:
             return self.status()
 
     def _write(self) -> None:
-        payload = {"adult_mode": asdict(self._adult_mode)}
+        payload = {
+            "adult_mode": asdict(self._adult_mode),
+        }
         write_protected_json(
             self.path,
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")),

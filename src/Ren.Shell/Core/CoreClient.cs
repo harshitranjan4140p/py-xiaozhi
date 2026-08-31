@@ -19,8 +19,10 @@ public sealed class CoreClient : IAsyncDisposable
     private readonly ShellToolDispatcher _tools;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly SemaphoreSlim _eventSendLock = new(1, 1);
+    private readonly SemaphoreSlim _toolDispatchLock = new(1, 1);
     private ClientWebSocket? _events;
     private Task? _eventLoop;
+    private Task? _desktopActivityLoop;
 
     public event EventHandler<CoreEvent>? EventReceived;
 
@@ -71,8 +73,34 @@ public sealed class CoreClient : IAsyncDisposable
     {
         if (_eventLoop is { IsCompleted: false })
             return;
-        await ConnectEventSocketAsync(_shutdown.Token);
+        await ConnectEventSocketWithRetryAsync(_shutdown.Token);
         _eventLoop = Task.Run(() => MaintainEventsAsync(_shutdown.Token));
+        _desktopActivityLoop ??= Task.Run(() => MaintainDesktopActivityAsync(_shutdown.Token));
+    }
+
+    private async Task ConnectEventSocketWithRetryAsync(CancellationToken cancellationToken)
+    {
+        Exception? lastError = null;
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            try
+            {
+                await ConnectEventSocketAsync(cancellationToken);
+                return;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exc)
+            {
+                lastError = exc;
+            }
+            try { await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken); }
+            catch (OperationCanceledException) { throw; }
+        }
+        throw new InvalidOperationException(
+            "Ren Core event socket could not connect after several attempts", lastError);
     }
 
     public Task<List<AgentStatus>?> GetAgentsAsync() =>
@@ -271,21 +299,59 @@ public sealed class CoreClient : IAsyncDisposable
                 continue;
             if (message.Type == "tool.request" && message.RequestId is not null)
             {
-                var request = message.Payload.Deserialize<ToolRequestPayload>(Json);
-                var payload = request is null
-                    ? new { ok = false, error = "Malformed tool request" }
-                    : await _tools.DispatchAsync(request.Name, request.Arguments);
-                await SendEventAsync(new
-                {
-                    type = "tool.result",
-                    request_id = message.RequestId,
-                    payload,
-                }, cancellationToken);
+                // Dispatch on a background task. Long tools (machine speech,
+                // browser work) must never block this receive loop: while it
+                // is blocked, WebSocket pings go unanswered and Ren Core
+                // closes the shell connection, which drops the tool bridge
+                // mid-job. Tool executions stay serialized among themselves.
+                var requestId = message.RequestId;
+                var requestPayload = message.Payload;
+                _ = Task.Run(() => ExecuteToolRequestAsync(requestId, requestPayload));
             }
             else
             {
                 EventReceived?.Invoke(this, message);
             }
+        }
+    }
+
+    private async Task ExecuteToolRequestAsync(string requestId, JsonElement payload)
+    {
+        object reply;
+        await _toolDispatchLock.WaitAsync(CancellationToken.None);
+        try
+        {
+            try
+            {
+                var request = payload.Deserialize<ToolRequestPayload>(Json);
+                reply = request is null
+                    ? new { ok = false, error = "Malformed tool request" }
+                    : await _tools.DispatchAsync(request.Name, request.Arguments);
+            }
+            catch (Exception exc)
+            {
+                reply = new { ok = false, error = $"Tool request failed: {exc.Message}" };
+            }
+        }
+        finally
+        {
+            _toolDispatchLock.Release();
+        }
+        try
+        {
+            // The result must be delivered even if the socket reconnects while
+            // the tool runs; Ren Core matches results by request id.
+            await SendEventAsync(new
+            {
+                type = "tool.result",
+                request_id = requestId,
+                payload = reply,
+            }, CancellationToken.None);
+        }
+        catch
+        {
+            // A closed socket is reported through the normal reconnect path;
+            // Ren Core times out the pending request and retries the job.
         }
     }
 
@@ -303,6 +369,47 @@ public sealed class CoreClient : IAsyncDisposable
         finally { _eventSendLock.Release(); }
     }
 
+    private async Task MaintainDesktopActivityAsync(CancellationToken cancellationToken)
+    {
+        string previousIdentity = string.Empty;
+        var lastSent = DateTimeOffset.MinValue;
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                var payload = _tools.DesktopActivity();
+                var element = JsonSerializer.SerializeToElement(payload, Json);
+                var processId = element.GetProperty("process_id").GetInt32();
+                var window = element.GetProperty("window").GetString() ?? string.Empty;
+                var focus = element.GetProperty("focus");
+                var identity = string.Join("\u001f",
+                    processId,
+                    window,
+                    focus.GetProperty("name").GetString(),
+                    focus.GetProperty("control_type").GetString(),
+                    focus.GetProperty("automation_id").GetString());
+                var now = DateTimeOffset.UtcNow;
+                if (identity != previousIdentity || now - lastSent >= TimeSpan.FromSeconds(15))
+                {
+                    await SendEventAsync(new { type = "desktop.activity", payload }, cancellationToken);
+                    previousIdentity = identity;
+                    lastSent = now;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch
+            {
+                // Accessibility can be temporarily unavailable for elevated,
+                // secure, or closing windows. The next sample retries locally.
+            }
+            try { await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken); }
+            catch (OperationCanceledException) { return; }
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         _shutdown.Cancel();
@@ -312,8 +419,13 @@ public sealed class CoreClient : IAsyncDisposable
         {
             try { await _eventLoop; } catch (OperationCanceledException) { }
         }
+        if (_desktopActivityLoop is not null)
+        {
+            try { await _desktopActivityLoop; } catch (OperationCanceledException) { }
+        }
         _events?.Dispose();
         _eventSendLock.Dispose();
+        _toolDispatchLock.Dispose();
         _http.Dispose();
         _shutdown.Dispose();
     }

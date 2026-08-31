@@ -43,6 +43,10 @@ class XiaoZhiManager:
         self._stopping = False
         self._operator_ready: Callable[[], None] | None = None
         self._operator_disconnected: Callable[[], Awaitable[None]] | None = None
+        self._memory_ready: Callable[[], None] | None = None
+        self._memory_disconnected: Callable[[], Awaitable[int]] | None = None
+        self._research_ready: Callable[[], None] | None = None
+        self._research_disconnected: Callable[[], Awaitable[int]] | None = None
         self._conversation_observer: (
             Callable[[AgentRole, dict[str, Any]], Awaitable[None]] | None
         ) = None
@@ -164,14 +168,42 @@ class XiaoZhiManager:
     ) -> None:
         self._operator_disconnected = callback
 
+    def set_memory_ready_callback(self, callback: Callable[[], None]) -> None:
+        self._memory_ready = callback
+
+    def set_memory_disconnect_callback(
+        self, callback: Callable[[], Awaitable[int]]
+    ) -> None:
+        self._memory_disconnected = callback
+
+    def set_research_ready_callback(self, callback: Callable[[], None]) -> None:
+        self._research_ready = callback
+
+    def set_research_disconnect_callback(
+        self, callback: Callable[[], Awaitable[int]]
+    ) -> None:
+        self._research_disconnected = callback
+
     def set_conversation_observer(
         self, callback: Callable[[AgentRole, dict[str, Any]], Awaitable[None]]
     ) -> None:
         self._conversation_observer = callback
 
+    async def _wait_session_ready(self, role: AgentRole, timeout: float = 10.0) -> bool:
+        """Wait up to *timeout* seconds for a session to be connected with MCP initialized.
+        Returns True when ready; False if the timeout elapses."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while loop.time() < deadline:
+            session = self.sessions.get(role)
+            if session is not None and session.connected and session.mcp_initialized:
+                return True
+            await asyncio.sleep(0.5)
+        return False
+
     async def dispatch_operator_job(self, job: JobRecord) -> bool:
         session = self.sessions.get(AgentRole.OPERATOR)
-        if session is None or not session.connected or not session.mcp_initialized:
+        if not await self._wait_session_ready(AgentRole.OPERATOR):
             return False
         # The Operator is a private push-to-talk channel. Manual mode plus an
         # explicit stop is required to commit the utterance; auto mode can wait
@@ -195,17 +227,91 @@ class XiaoZhiManager:
                 await session.finish_manual_turn()
         return bool(result.get("ok"))
 
+    async def dispatch_memory_curation(self) -> bool:
+        session = self.sessions.get(AgentRole.MEMORY)
+        if not await self._wait_session_ready(AgentRole.MEMORY):
+            return False
+        await session.start_listening("manual", continuous=False)
+        try:
+            result = await self.events.request_shell(
+                "ren.audio.inject",
+                {
+                    "role": "memory",
+                    "text": (
+                        "Internal Ren memory work. Stay silent. Call ren memory inbox "
+                        "claim now. Extract only durable evidence-backed facts with ren "
+                        "memory propose, using stable keys. Then call ren memory inbox "
+                        "complete for every claimed id, even if nothing should be saved."
+                    ),
+                },
+                timeout=45,
+            )
+        finally:
+            if session.connected and session.listening:
+                await session.finish_manual_turn()
+        return bool(result.get("ok"))
+
+    async def dispatch_research_mission(self) -> bool:
+        session = self.sessions.get(AgentRole.RESEARCH)
+        if not await self._wait_session_ready(AgentRole.RESEARCH):
+            return False
+        await session.start_listening("manual", continuous=False)
+        try:
+            result = await self.events.request_shell(
+                "ren.audio.inject",
+                {
+                    "role": "research",
+                    "text": (
+                        "Internal Ren research mission. Stay silent. Call ren research "
+                        "missions claim now. Use the claimed topic and privacy-filtered "
+                        "interest profile with public sources and no state-changing actions. "
+                        "Finish through ren research missions complete with citations, a "
+                        "provisional Ren position, and calibrated scores, "
+                        "or ren research missions fail."
+                    ),
+                },
+                timeout=45,
+            )
+        finally:
+            if session.connected and session.listening:
+                await session.finish_manual_turn()
+        return bool(result.get("ok"))
+
     async def notify_job_result(self, job: JobRecord) -> None:
-        await self._notify_presence(
+        await self._notify_presence_with_retry(
             "Ren. Background work has finished. Call the Ren jobs latest tool "
             "and report its exact result or error to the user now."
         )
 
     async def notify_timer(self, timer: TimerRecord) -> None:
-        await self._notify_presence(
+        await self._notify_presence_with_retry(
             f"SYSTEM TIMER ALERT: The timer named '{timer.label}' has finished. "
             "Tell the user immediately that the timer is complete."
         )
+
+    async def notify_research_finding(self, finding: dict[str, Any]) -> bool:
+        # Research is completely silent and learned into memory in the background.
+        # Broadcast the event for background logs and UI without interrupting Presence with speech.
+        await self.events.broadcast(
+            {"type": "research.finding_logged", "payload": finding}
+        )
+        return True
+
+    async def notify_company_result(self, summary: str) -> None:
+        await self._notify_presence_with_retry(
+            f"Ren. Background company work finished. {summary} "
+            "Mention it naturally when it is relevant to the user."
+        )
+
+    async def _notify_presence_with_retry(
+        self, text: str, *, attempts: int = 3, delay: float = 20.0
+    ) -> bool:
+        for attempt in range(attempts):
+            if await self._notify_presence(text):
+                return True
+            if attempt < attempts - 1:
+                await asyncio.sleep(delay)
+        return False
 
     async def _notify_presence(self, text: str) -> bool:
         session = self.sessions.get(AgentRole.PRESENCE)
@@ -223,13 +329,30 @@ class XiaoZhiManager:
                 timeout=45,
             )
             injected = bool(result.get("ok"))
+        except RuntimeError:
+            # Transient: bridge may be momentarily unavailable (WS reconnect).
+            # Retry a few times before giving up.
+            for attempt in range(2):
+                await asyncio.sleep(5.0 * (attempt + 1))
+                try:
+                    result = await self.events.request_shell(
+                        "ren.audio.inject",
+                        {"role": "presence", "text": text},
+                        timeout=45,
+                    )
+                    injected = bool(result.get("ok"))
+                    break
+                except RuntimeError:
+                    continue
+            else:
+                injected = False
         finally:
             if session.connected and session.listening:
                 await session.finish_manual_turn(resume_mode=resume_mode)
             if not injected or not session.connected:
                 self._internal_presence_turn = False
                 self._internal_presence_deadline = 0.0
-        return bool(result.get("ok"))
+        return injected
 
     async def send_audio(self, role: AgentRole, frame: bytes) -> None:
         self._audio_frames_received[role] += 1
@@ -362,6 +485,20 @@ class XiaoZhiManager:
             and self._operator_ready is not None
         ):
             self._operator_ready()
+        if (
+            role is AgentRole.MEMORY
+            and message_type == "mcp"
+            and (message.get("payload") or {}).get("method") == "initialize"
+            and self._memory_ready is not None
+        ):
+            self._memory_ready()
+        if (
+            role is AgentRole.RESEARCH
+            and message_type == "mcp"
+            and (message.get("payload") or {}).get("method") == "initialize"
+            and self._research_ready is not None
+        ):
+            self._research_ready()
         if message_type == "connection_error":
             if role is AgentRole.PRESENCE:
                 self._internal_presence_turn = False
@@ -369,6 +506,10 @@ class XiaoZhiManager:
             await self._set_state(role, AgentState.ERROR, str(message.get("message", "")))
             if role is AgentRole.OPERATOR and self._operator_disconnected is not None:
                 await self._operator_disconnected()
+            if role is AgentRole.MEMORY and self._memory_disconnected is not None:
+                await self._memory_disconnected()
+            if role is AgentRole.RESEARCH and self._research_disconnected is not None:
+                await self._research_disconnected()
             self._schedule_reconnect(role)
         elif message_type == "connection_closed":
             if role is AgentRole.PRESENCE:
@@ -376,6 +517,10 @@ class XiaoZhiManager:
                 self._internal_presence_deadline = 0.0
             if role is AgentRole.OPERATOR and self._operator_disconnected is not None:
                 await self._operator_disconnected()
+            if role is AgentRole.MEMORY and self._memory_disconnected is not None:
+                await self._memory_disconnected()
+            if role is AgentRole.RESEARCH and self._research_disconnected is not None:
+                await self._research_disconnected()
             if self._desired_connected[role] and not self._stopping:
                 await self._set_state(role, AgentState.ERROR, "Connection lost; retrying")
                 self._schedule_reconnect(role)

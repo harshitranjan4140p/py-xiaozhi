@@ -1,25 +1,32 @@
 # Ren
 
 Ren is a Windows-first embodied AI companion inspired by the experience of a
-constant, capable workshop companion. It uses two separately paired XiaoZhi
+constant, capable workshop companion. It uses four separately paired XiaoZhi
 cloud agents:
 
 - **Presence** owns voice, personality, conversation, and visible guidance.
 - **Operator** runs silent autonomous background jobs and tool calls.
+- **Memory** silently curates completed exchanges and verified job outcomes into
+  Ren's versioned local memory. It has no desktop-control or speaking tools.
+- **Research** silently runs an uninterrupted one-mission-at-a-time research
+  chain guided by a privacy-filtered Memory interest packet. It stores cited,
+  scored findings and evolving provisional positions for Presence.
 
-Google ADK coordinates work without becoming a third conversational model.
+Google ADK coordinates work without becoming another conversational model.
 Ren deliberately runs no local LLM, VLM, ASR, or neural TTS model. Windows'
 built-in speech engine is used only to carry short private prompts to the silent
-Operator; that audio is not played to the user.
+Operator, Memory, and Research agents; that audio is not played to the user.
 
 ## Current architecture
 
 - `src/Ren.Shell` — Windows controller, overlay, UI Automation, voice bridge,
   and autonomous Windows actions.
-- `services/ren-core` — local API, dual XiaoZhi bridge, ADK workflow director,
-  durable jobs, three-tier session memory, permissions, free web research, an
+- `services/ren-core` — local API, four-role XiaoZhi bridge, ADK workflow director,
+  durable jobs, three-tier session memory plus a durable curator inbox, permissions, free web research, an
   India-aware isolated visible browser, managed artifacts, a fail-closed Docker
-  sandbox, and shell event routing.
+  sandbox, proactive signal fusion, Gmail IMAP, Codex CLI delegation, and shell event routing.
+- `services/ren-whatsapp` — loopback-only Docker sidecar for opt-in WhatsApp QR
+  linking, receive events, and explicit one-to-one sends.
 - `config` — autonomy configuration and agent persona contracts.
 - `docs` — architecture, security, pairing, and operating documentation.
 - `external/py-xiaozhi` — upstream compatibility reference; not modified by Ren.
@@ -27,14 +34,26 @@ Operator; that audio is not played to the user.
 ## Active autonomy mode
 
 - Screenshots are ephemeral unless the user explicitly saves one.
-- `full_control = true` gives both Presence and Operator every implemented Ren
-  tool.
+- Foreground-window, focused-control, and pointer context is sampled locally
+  into a bounded RAM-only activity ring. It is never written to memory or disk.
+- `full_control = true` gives Presence and Operator every implemented Ren tool.
+  Memory and Research remain restricted to their durable inbox contracts.
 - Browser control, app opening, clicking, and typing execute immediately with
   no interactive Ren approval prompt.
 - Existing personal browser tabs remain isolated unless the user explicitly
   asks Ren to operate the current tab; normal web work uses Ren's own profile.
 - Ren records tool activity in its local audit database and remains bound by
   the permissions of the signed-in Windows account.
+- User-file tools (`ren.files.list/read/write/delete`) work only inside
+  approved absolute roots (default: the Windows user profile and the Ren
+  project folder; extendable under `[files] roots`). Ren's own identities,
+  secrets, and memory database are always protected, and deletions are audited.
+- The autonomous company/quality loop (`ren.company.*`) runs background
+  ideate-validate-execute cycles and audit/fix/test/docs cycles on registered
+  project folders, powered by the headless Google Antigravity CLI (`agy`) with
+  the machine's cached Google sign-in. Edits happen on `ren-improve/*` git
+  branches with local commits only and are never pushed unless explicitly
+  enabled. See docs/AUTO_COMPANY.md.
 
 ## Development entry points
 
@@ -42,7 +61,17 @@ See [docs/EVIE_SETUP.md](docs/EVIE_SETUP.md),
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md), and
 [docs/XIAOZHI_SETUP.md](docs/XIAOZHI_SETUP.md). The researched Hermes, UFO, and
 AIRI design decisions are recorded in
-[docs/OPEN_SOURCE_REFERENCE.md](docs/OPEN_SOURCE_REFERENCE.md).
+[docs/OPEN_SOURCE_REFERENCE.md](docs/OPEN_SOURCE_REFERENCE.md); the focused
+desktop-autonomy and GitHub capability review is in
+[docs/GITHUB_AUTONOMY_RESEARCH.md](docs/GITHUB_AUTONOMY_RESEARCH.md).
+The memory-system comparison and memory-agent communication contract are in
+[docs/MEMORY_AGENT_RESEARCH.md](docs/MEMORY_AGENT_RESEARCH.md).
+Proactive monitors, Gmail, WhatsApp QR pairing, Codex CLI, and annotation v2 are
+documented in
+[docs/PROACTIVE_INTEGRATIONS_SETUP.md](docs/PROACTIVE_INTEGRATIONS_SETUP.md).
+The continuous Research chain, Memory interest handoff, evidence rules,
+opinions, and notification behavior are documented in
+[docs/CONTINUOUS_RESEARCH.md](docs/CONTINUOUS_RESEARCH.md).
 
 ## Run it
 
@@ -53,10 +82,10 @@ copy when Ren is already running.
 For first-time setup from PowerShell, run
 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1` once,
 then use the same form with `scripts\start-ren.ps1` to launch. Click the
-Ren tray icon's right-click menu to open the control center, request one code for
-Presence and another for Operator, enter each code into its own XiaoZhi console
-agent, then connect both cards. Press `Win+Shift+R` to talk or interrupt. Press
-`F10` (or `Fn+F10` when your keyboard uses media-key mode) to hide/show Ren.
+Ren tray icon's right-click menu to open the control center, request separate
+codes for Presence, Operator, Memory, and Research, enter each code into its
+matching XiaoZhi console agent, then connect all four cards. Press `Win+Shift+R` to talk or interrupt. Press
+`Win+Shift+F10` to hide/show Ren. Press `Escape` to clear on-screen annotation overlays.
 
 The packaged avatar is the approved transparent half-body portrait, permanently
 anchored to the bottom-right of the primary screen. The face, eyes, hair, clothes,
@@ -74,29 +103,57 @@ without emoji glyphs. The window cannot
 be dragged and Ren never walks, jumps, glides, or autonomously changes screens.
 The avatar and temporary
 multi-monitor annotations are visible in ordinary screen recordings.
+Annotations support multi-mark scenes, numbered steps, callouts, crosshairs,
+freehand paths, per-mark lifetime, and restrained pulse/draw-in motion.
 It runs inside Ren Shell, with no separate VTuber application or 3D process.
 Local timers persist across restarts and alert through the avatar and Presence.
 Completed Operator jobs are relayed back to Presence and remain visible in the
 Work tab with their result data.
 
+Ren Core learns a local streaming baseline for system-resource telemetry, fuses
+approved signals across sources, and creates proactive alerts or bounded
+investigation jobs from persistent monitor rules. Gmail and the isolated WhatsApp
+sidecar feed new-message signals after opt-in setup; neither automatically replies.
+The official Codex CLI can receive scoped coding work in ephemeral
+`workspace-write` mode. Before unfamiliar work, Ren can assess a fixed catalog of
+local capabilities, install only audited winget package IDs, re-check readiness,
+and continue the original job. Ren never accepts a model-supplied installer URL,
+package ID, or shell command.
+
 Ren automatically archives completed Presence exchanges locally. Short memory
 tracks the active session, medium memory retains episodes and immutable session
 transcripts, and long memory retains confirmed durable facts. Retrieval builds a
 bounded packet across profile, knowledge, episode, procedure, and commitment
-views, plus relevant durable jobs. Stable fact slots preserve contradictions as
+views, plus relevant durable jobs and an explicitly volatile recent desktop
+activity provider and the durable cited Research ledger. Stable fact slots preserve contradictions as
 supersession lineage; feedback, revision history, and explicit rollback keep
 corrections inspectable and reversible. No local model is used. XiaoZhi cloud
-memory should remain disabled for both agents.
+memory should remain disabled for all four agents.
+
+Ren has a persistent personality rather than a neutral voice. Her Presence role
+introduction defines a warm, witty, gently skeptical character that gives real
+opinions and respectfully disagrees with reasons instead of defaulting to
+agreement. A seeded bank of twenty durable opinions (`persona.opinion.*` memory
+slots) gives her actual tastes from day one, and any of them can be changed
+through conversation or cited Research evidence with the full supersession
+trail. A deterministic local mood engine drifts with conversation turns, job
+outcomes, timers, and research findings, decays toward a calm baseline, and is
+exposed through `ren.context.query` so her tone reflects how the day is going
+without ever announcing mood state unprompted. No local model is used.
 
 An evidence-preserving growth loop learns direct statements such as “remember
 that”, “call me”, and clear preferences, plus verified successes and failures
 from Operator jobs. Repeated evidence reinforces one stable record; changes keep
-their supersession history. It never self-modifies executable code or policy.
+their supersession history. Ren never changes executable code merely because it
+noticed an opportunity. After an explicit user request, authenticated Codex can
+edit Ren in an isolated Git worktree, run the Python and .NET validation gates,
+apply only the resulting patch, and retain a run ID for clean rollback. Applied
+runtime changes take effect after Ren restarts.
 
 The Control Center's **Experience** tab contains a local adult-conversation
 preference. It defaults to enabled for the user's self-attested age of 19 and is
 protected for the current Windows account. It changes conversational tone only
 where the connected XiaoZhi model allows it; it does not grant new browser,
 filesystem, system, or network permissions. No local model is installed or
-downloaded by Ren. A future OpenAI-compatible local endpoint can be integrated
-separately.
+downloaded by Ren.
+

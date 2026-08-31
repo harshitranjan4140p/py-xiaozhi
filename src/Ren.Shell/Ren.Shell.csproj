@@ -27,6 +27,8 @@
              Link="licenses\py-xiaozhi-MIT.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\config\personas\presence.md" Link="personas\presence.md" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\config\personas\operator.md" Link="personas\operator.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\config\personas\memory.md" Link="personas\memory.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\config\personas\research.md" Link="personas\research.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

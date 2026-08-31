@@ -22,6 +22,8 @@ public partial class App : System.Windows.Application
     private readonly CancellationTokenSource _instanceShutdown = new();
     private bool _shuttingDown;
 
+    public bool IsShuttingDown => _shuttingDown;
+
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -216,8 +218,7 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private static string LogPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Ren", "shell.log");
+    private static string LogPath => Path.Combine(PortablePaths.DataDir, "shell.log");
 
     private static void Log(string message, Exception? exception = null)
     {

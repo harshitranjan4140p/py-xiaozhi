@@ -47,3 +47,94 @@ async def test_tool_requests_only_go_to_declared_shell_executor() -> None:
     assert hub.connected_shells == 2
     assert hub.connected_tool_shells == 1
     await hub.detach(observer_key)
+
+
+@pytest.mark.asyncio
+async def test_request_shell_grace_waits_for_tool_shell() -> None:
+    """When no tool shell is connected, request_shell should wait up to 10s
+    for one to appear before raising RuntimeError."""
+    hub = EventHub()
+    # No executor attached; can_execute_tools stays False
+    fake = FakeSocket()
+    key = await hub.attach(fake)
+    # No shell.hello → can_execute_tools is False
+    try:
+        await hub.request_shell("ren.screen.context", {})
+        assert False, "Should have raised RuntimeError"
+    except RuntimeError as exc:
+        assert "not ready" in str(exc).lower()
+    await hub.detach(key)
+
+
+@pytest.mark.asyncio
+async def test_request_shell_proceeds_when_tool_shell_attaches_during_wait() -> None:
+    """If a tool shell sends shell.hello while request_shell is waiting,
+    the call should proceed immediately without timing out."""
+    hub = EventHub()
+    fake = FakeSocket()
+    key = await hub.attach(fake)
+
+    # Start the request in one task; in another, attach a tool shell halfway through
+    wait_task = asyncio.create_task(hub.request_shell("ren.screen.context", {}))
+    # Simulate the shell connecting after 0.5s
+    await asyncio.sleep(0.5)
+    await hub.receive(
+        key,
+        {"type": "shell.hello", "capabilities": {"tools": True}},
+    )
+    # Wait until the tool.request is actually dispatched to the attached
+    # shell, then answer it like a real tool executor would.
+    for _ in range(100):
+        if any(message.get("type") == "tool.request" for message in fake.sent):
+            break
+        await asyncio.sleep(0.05)
+    tool_request = fake.sent[-1]
+    assert tool_request["type"] == "tool.request"
+    await hub.receive(
+        key,
+        {
+            "type": "tool.result",
+            "request_id": tool_request["request_id"],
+            "payload": {"ok": True},
+        },
+    )
+    result = await asyncio.wait_for(wait_task, timeout=5)
+    assert result == {"ok": True}
+    await hub.detach(key)
+
+
+@pytest.mark.asyncio
+async def test_desktop_activity_is_bounded_sanitized_and_volatile() -> None:
+    hub = EventHub()
+    socket = FakeSocket()
+    key = await hub.attach(socket)  # type: ignore[arg-type]
+    await hub.receive(key, {"type": "shell.hello", "capabilities": {"tools": True}})
+    await hub.receive(
+        key,
+        {
+            "type": "desktop.activity",
+            "payload": {
+                "observed_at": "2026-08-25T12:00:00+00:00",
+                "process": "code.exe",
+                "process_id": 42,
+                "window": "Ren AI - Visual Studio Code",
+                "focus": {
+                    "name": "Editor",
+                    "control_type": "Document",
+                    "automation_id": "workbench.editors",
+                    "value": "must not be retained",
+                },
+                "cursor": {"x": 1200, "y": 500},
+                "screenshot": "must not be retained",
+            },
+        },
+    )
+    activity = hub.desktop_activity(10)
+    assert activity["volatile"] is True
+    assert activity["persisted"] is False
+    assert activity["captures_images"] is False
+    assert activity["latest"]["process"] == "code.exe"
+    assert activity["latest"]["cursor"] == {"x": 1200, "y": 500}
+    assert "value" not in activity["latest"]["focus"]
+    assert "screenshot" not in activity["latest"]
+    await hub.detach(key)

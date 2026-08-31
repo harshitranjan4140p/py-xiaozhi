@@ -180,6 +180,49 @@ async def test_operator_dispatch_uses_finalized_manual_push_to_talk() -> None:
 
 
 @pytest.mark.asyncio
+async def test_research_dispatch_uses_its_private_manual_channel() -> None:
+    class FakeResearchSession:
+        connected = True
+        mcp_initialized = True
+        listening = False
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, Any]] = []
+
+        async def start_listening(self, mode: str, *, continuous: bool) -> None:
+            self.calls.append(("start", (mode, continuous)))
+            self.listening = True
+
+        async def finish_manual_turn(self, *, resume_mode: str | None = None) -> None:
+            self.calls.append(("finish", resume_mode))
+            self.listening = False
+
+    class FakeEvents:
+        async def request_shell(
+            self,
+            name: str,
+            arguments: dict[str, Any],
+            *,
+            timeout: float,
+        ) -> dict[str, Any]:
+            assert name == "ren.audio.inject"
+            assert arguments["role"] == "research"
+            assert "missions claim" in arguments["text"]
+            return {"ok": True}
+
+    session = FakeResearchSession()
+    manager = object.__new__(XiaoZhiManager)
+    manager.sessions = {AgentRole.RESEARCH: session}
+    manager.events = FakeEvents()
+
+    assert await manager.dispatch_research_mission()
+    assert session.calls == [
+        ("start", ("manual", False)),
+        ("finish", None),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_internal_presence_marker_expires_and_does_not_hide_user_turn() -> None:
     class FakeEvents:
         async def broadcast(self, message: dict[str, Any]) -> None:

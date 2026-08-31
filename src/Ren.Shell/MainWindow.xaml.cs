@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private bool _closed;
     private bool _hotkeyRegistered;
     private bool _visibilityHotkeyRegistered;
+    private bool _escapeHotkeyRegistered;
     private bool _operatorWorking;
     private bool _gestureActive;
     private bool _avatarHidden;
@@ -627,7 +628,7 @@ public partial class MainWindow : Window
         // talking state; a new sentence or interruption invalidates this wait.
         await Task.Delay(100);
         var drainedChecks = 0;
-        for (var check = 0; check < 160; check++)
+        for (var check = 0; check < 400; check++)
         {
             if (_closed || generation != Volatile.Read(ref _speechGeneration))
                 return;
@@ -635,7 +636,7 @@ public partial class MainWindow : Window
                 drainedChecks++;
             else
                 drainedChecks = 0;
-            if (drainedChecks >= 3)
+            if (drainedChecks >= 4)
                 break;
             await Task.Delay(50);
         }
@@ -703,16 +704,28 @@ public partial class MainWindow : Window
             style | NativeMethods.WsExToolWindow | NativeMethods.WsExNoActivate);
         _hotkeyRegistered = NativeMethods.RegisterHotKey(source.Handle, NativeMethods.HotkeyId,
             NativeMethods.ModWin | NativeMethods.ModShift, NativeMethods.VkR);
+        // A modifier-free F10 would steal the standard IDE step-over key, so
+        // visibility uses Win+Shift+F10 instead. The hotkey posts WM_HOTKEY
+        // without consuming the key.
         _visibilityHotkeyRegistered = NativeMethods.RegisterHotKey(
             source.Handle,
             NativeMethods.VisibilityHotkeyId,
-            NativeMethods.ModNoRepeat,
+            NativeMethods.ModWin | NativeMethods.ModShift,
             NativeMethods.VkF10);
+        // Escape only notifies Ren that overlays should clear; the key itself
+        // still reaches the focused application.
+        _escapeHotkeyRegistered = NativeMethods.RegisterHotKey(
+            source.Handle,
+            NativeMethods.OverlayClearHotkeyId,
+            NativeMethods.ModNoRepeat,
+            NativeMethods.VkEscape);
         NativeMethods.SetWindowDisplayAffinity(source.Handle, NativeMethods.WdaNone);
         if (!_hotkeyRegistered)
             ShowBubble("Win+Shift+R is already in use. Use the tray or Voice controls.", 7);
         else if (!_visibilityHotkeyRegistered)
-            ShowBubble("F10 is already in use. Use the Ren tray menu to hide or show me.", 7);
+            ShowBubble("Win+Shift+F10 is already in use. Use the Ren tray menu to hide or show me.", 7);
+        if (!_escapeHotkeyRegistered)
+            ShowBubble("Escape overlay clearing is unavailable because Escape is registered by another app.", 7);
     }
 
     private nint WindowMessage(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
@@ -730,6 +743,11 @@ public partial class MainWindow : Window
                 RevealCompanion();
             else
                 _ = HideCompanionAsync();
+        }
+        else if (message == wmHotkey && wParam.ToInt32() == NativeMethods.OverlayClearHotkeyId)
+        {
+            handled = true;
+            _overlay.Dispatcher.Invoke(_overlay.Clear);
         }
         return 0;
     }
@@ -1054,6 +1072,8 @@ public partial class MainWindow : Window
             NativeMethods.UnregisterHotKey(hwnd, NativeMethods.HotkeyId);
         if (hwnd != 0 && _visibilityHotkeyRegistered)
             NativeMethods.UnregisterHotKey(hwnd, NativeMethods.VisibilityHotkeyId);
+        if (hwnd != 0 && _escapeHotkeyRegistered)
+            NativeMethods.UnregisterHotKey(hwnd, NativeMethods.OverlayClearHotkeyId);
         base.OnClosed(e);
     }
 }

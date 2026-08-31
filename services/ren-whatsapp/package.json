@@ -1,0 +1,13 @@
+{
+  "name": "ren-whatsapp-sidecar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Loopback-only, container-isolated WhatsApp Web connector for Ren",
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "express": "5.2.1",
+    "qrcode": "1.5.4"
+  }
+}

@@ -1,7 +1,7 @@
 <Window x:Class="Ren.Shell.ControlPanelWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Ren Control Center" Width="940" Height="700" MinWidth="800" MinHeight="600" Topmost="True"
+        Title="Ren Control Center" Width="1180" Height="720" MinWidth="1020" MinHeight="600" Topmost="True"
         WindowStartupLocation="Manual" Background="#07111E" Foreground="#E7FAFF">
     <Window.Resources>
         <Style TargetType="Button">
@@ -16,13 +16,13 @@
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <StackPanel Margin="0,0,0,16">
             <TextBlock Text="REN CONTROL CENTER" Foreground="#86E9FF" FontSize="24" FontWeight="Bold"/>
-            <TextBlock Text="Two cloud minds, one guarded Windows companion" Foreground="#7897AA"/>
+            <TextBlock Text="Four specialized cloud minds, one authoritative local memory and research ledger" Foreground="#7897AA"/>
         </StackPanel>
         <TabControl Grid.Row="1" Background="#0A1624" BorderBrush="#2E637B" Foreground="#DDF8FF">
             <TabItem Header="Agents">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <Grid Margin="18">
-                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                         <Border Grid.Row="0" Grid.Column="0" Margin="0,0,8,0" Padding="18" Background="#0D2132" BorderBrush="#3B7C96" BorderThickness="1" CornerRadius="14">
                             <StackPanel>
@@ -39,7 +39,7 @@
                                 <TextBlock x:Name="PresenceDevice" FontSize="10" Foreground="#68889A" Margin="0,10,0,0"/>
                             </StackPanel>
                         </Border>
-                        <Border Grid.Row="0" Grid.Column="1" Margin="8,0,0,0" Padding="18" Background="#0D2132" BorderBrush="#5C579B" BorderThickness="1" CornerRadius="14">
+                        <Border Grid.Row="0" Grid.Column="1" Margin="6,0" Padding="18" Background="#0D2132" BorderBrush="#5C579B" BorderThickness="1" CornerRadius="14">
                             <StackPanel>
                                 <TextBlock Text="Operator" FontSize="21" FontWeight="Bold" Foreground="#AAA6FF"/>
                                 <TextBlock Text="Silent autonomous jobs, tools and verification." Foreground="#9CB4C3" Margin="0,5,0,12"/>
@@ -54,10 +54,40 @@
                                 <TextBlock x:Name="OperatorDevice" FontSize="10" Foreground="#68889A" Margin="0,10,0,0"/>
                             </StackPanel>
                         </Border>
-                        <Border Grid.Row="1" Grid.ColumnSpan="2" Margin="0,16,0,0" Padding="14" Background="#0A1B29" CornerRadius="10" BorderBrush="#284C5E" BorderThickness="1">
+                        <Border Grid.Row="1" Grid.Column="0" Margin="0,12,8,0" Padding="18" Background="#0D2132" BorderBrush="#7A6A3A" BorderThickness="1" CornerRadius="14">
+                            <StackPanel>
+                                <TextBlock Text="Memory" FontSize="21" FontWeight="Bold" Foreground="#FFD98B"/>
+                                <TextBlock Text="Silent evidence curation and shared continuity." Foreground="#9CB4C3" Margin="0,5,0,12"/>
+                                <TextBlock x:Name="MemoryState" Text="[CHECKING]" FontSize="15" FontWeight="Bold"/>
+                                <TextBlock x:Name="MemoryMessage" Foreground="#FFB7A1" Margin="0,4,0,0"/>
+                                <TextBlock x:Name="MemoryCode" Text="Code: ------" FontSize="27" FontWeight="Bold" Foreground="#FFE791" Margin="0,10"/>
+                                <WrapPanel>
+                                    <Button x:Name="MemoryPairButton" Tag="memory" Content="Get pairing code" Click="PairClicked"/>
+                                    <Button x:Name="MemoryConnectButton" Tag="memory" Content="Connect" Click="ConnectClicked"/>
+                                    <Button Tag="memory" Content="Copy role introduction" Click="CopyPromptClicked"/>
+                                </WrapPanel>
+                                <TextBlock x:Name="MemoryDevice" FontSize="10" Foreground="#68889A" Margin="0,10,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Row="1" Grid.Column="1" Margin="6,12,0,0" Padding="18" Background="#0D2132" BorderBrush="#4A8B68" BorderThickness="1" CornerRadius="14">
+                            <StackPanel>
+                                <TextBlock Text="Research" FontSize="21" FontWeight="Bold" Foreground="#8FF0B4"/>
+                                <TextBlock Text="Silent continuous watch topics, evidence and useful discoveries." Foreground="#9CB4C3" Margin="0,5,0,12"/>
+                                <TextBlock x:Name="ResearchState" Text="[CHECKING]" FontSize="15" FontWeight="Bold"/>
+                                <TextBlock x:Name="ResearchMessage" Foreground="#FFB7A1" Margin="0,4,0,0"/>
+                                <TextBlock x:Name="ResearchCode" Text="Code: ------" FontSize="27" FontWeight="Bold" Foreground="#FFE791" Margin="0,10"/>
+                                <WrapPanel>
+                                    <Button x:Name="ResearchPairButton" Tag="research" Content="Get pairing code" Click="PairClicked"/>
+                                    <Button x:Name="ResearchConnectButton" Tag="research" Content="Connect" Click="ConnectClicked"/>
+                                    <Button Tag="research" Content="Copy role introduction" Click="CopyPromptClicked"/>
+                                </WrapPanel>
+                                <TextBlock x:Name="ResearchDevice" FontSize="10" Foreground="#68889A" Margin="0,10,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Row="2" Grid.ColumnSpan="2" Margin="0,16,0,0" Padding="14" Background="#0A1B29" CornerRadius="10" BorderBrush="#284C5E" BorderThickness="1">
                             <StackPanel>
                                 <TextBlock Text="Console setup" FontWeight="Bold" Foreground="#8FEAFF"/>
-                                <TextBlock Foreground="#A8BDC9" Margin="0,5" Text="1. Create two separate agents.  2. Paste the matching role introduction.  3. Use English.  4. Disable and clear XiaoZhi cloud memory for both.  5. Use a free tool-capable model.  6. Save.  7. Bind each six-digit code to the matching agent."/>
+                                <TextBlock Foreground="#A8BDC9" Margin="0,5" Text="1. Create four separate agents.  2. Paste each matching role introduction.  3. Use English.  4. Disable and clear XiaoZhi cloud memory for all four.  5. Use a tool-capable model.  6. Save.  7. Bind each six-digit code to its matching agent."/>
                                 <WrapPanel><Button Content="Open XiaoZhi console" Click="OpenConsoleClicked"/><Button Content="Open setup guide" Click="OpenGuideClicked"/></WrapPanel>
                             </StackPanel>
                         </Border>
@@ -121,7 +151,7 @@
                         <TextBlock Text="Durable background jobs" FontSize="18" Margin="0,0,0,8"/>
                         <ListBox x:Name="JobsList"><ListBox.ItemTemplate><DataTemplate><StackPanel Margin="7"><TextBlock Text="{Binding Goal}" FontWeight="Bold"/><TextBlock Text="{Binding State}" Foreground="#83E9FF"/><TextBlock Text="{Binding Progress}" Foreground="#9CB4C3"/><TextBlock Text="{Binding Result}" Foreground="#C8E8F3" TextWrapping="Wrap"/><TextBlock Text="{Binding Error}" Foreground="#FF9F8F" TextWrapping="Wrap"/></StackPanel></DataTemplate></ListBox.ItemTemplate></ListBox>
                     </StackPanel>
-                    <StackPanel Grid.Column="1" Margin="10,0"><TextBlock Text="Approval queue (disabled)" FontSize="18" Margin="0,0,0,8"/><TextBlock Text="Full autonomy is active. Presence and Operator execute available actions immediately." Foreground="#FFE791" TextWrapping="Wrap" Margin="0,0,0,8"/><ListBox x:Name="ApprovalsList" DisplayMemberPath="Reason" Height="260"/><TextBlock x:Name="ApprovalDetail" Foreground="#9EB7C6" Margin="0,8"/></StackPanel>
+                    <StackPanel Grid.Column="1" Margin="10,0"><TextBlock Text="Approval queue (disabled)" FontSize="18" Margin="0,0,0,8"/><TextBlock Text="Full autonomy is active for Presence and Operator. Memory and Research remain restricted to their durable inbox contracts." Foreground="#FFE791" TextWrapping="Wrap" Margin="0,0,0,8"/><ListBox x:Name="ApprovalsList" DisplayMemberPath="Reason" Height="260"/><TextBlock x:Name="ApprovalDetail" Foreground="#9EB7C6" Margin="0,8"/></StackPanel>
                     <StackPanel Grid.Column="2" Margin="10,0,0,0">
                         <TextBlock Text="Active timers" FontSize="18" Margin="0,0,0,8"/>
                         <ListBox x:Name="TimersList" Height="300">
@@ -162,14 +192,6 @@
                                 <TextBlock x:Name="AdultModeState" Margin="0,12,0,0" Foreground="#B8D7E6"/>
                             </StackPanel>
                         </Border>
-                        <Border Margin="0,16,0,0" Padding="18" Background="#0A1B29" BorderBrush="#284C5E" BorderThickness="1" CornerRadius="12">
-                            <StackPanel>
-                                <TextBlock Text="Future local text model" FontSize="18" FontWeight="Bold" Foreground="#8FEAFF"/>
-                                <TextBlock x:Name="LocalModelState" Margin="0,8,0,0" Foreground="#A8BDC9"/>
-                                <TextBlock Margin="0,8,0,0" Foreground="#7897AA"
-                                           Text="No model is installed by this setting. A local OpenAI-compatible endpoint can be connected in a later release without changing the adult-mode preference."/>
-                            </StackPanel>
-                        </Border>
                         <TextBlock Margin="0,16,0,0" Foreground="#7897AA"
                                    Text="The age value is a self-attestation, not identity verification. This preference is protected for the current Windows user and is not placed in XiaoZhi cloud memory."/>
                     </StackPanel>
@@ -178,7 +200,7 @@
             <TabItem Header="Privacy">
                 <StackPanel Margin="24">
                     <TextBlock Text="Full autonomy" FontSize="21" Foreground="#FFE791"/>
-                    <TextBlock Margin="0,12" Text="- Presence and Operator have every implemented Ren tool.&#10;- App opening, isolated-browser control, clicking and typing execute without approval prompts.&#10;- Your already-open browser tabs require an explicit user-request job opt-in.&#10;- The avatar and temporary annotations appear in normal screen recordings; controls stay excluded.&#10;- Multi-monitor screenshots use XiaoZhi cloud vision; no local vision model runs.&#10;- Operator can read PC specs, performance and process snapshots.&#10;- Conversation memory persists locally across sessions in short, medium and long tiers.&#10;- Code execution is allowed only inside the Docker sandbox and fails closed when Docker is unavailable.&#10;- Actions remain recorded in the local audit database."/>
+                    <TextBlock Margin="0,12" Text="- Presence and Operator have every implemented Ren tool; Memory and Research have restricted inbox tools only.&#10;- Research can read public sources and store cited findings, but cannot install, self-edit, message, or control Windows.&#10;- App opening, isolated-browser control, clicking and typing execute without approval prompts.&#10;- Your already-open browser tabs require an explicit user-request job opt-in.&#10;- The avatar and temporary annotations appear in normal screen recordings; controls stay excluded.&#10;- Multi-monitor screenshots use XiaoZhi cloud vision; no local vision model runs.&#10;- Operator can read PC specs, performance and process snapshots.&#10;- Conversation memory persists locally across sessions in short, medium and long tiers.&#10;- Code execution is allowed only inside the Docker sandbox and fails closed when Docker is unavailable.&#10;- Actions remain recorded in the local audit database."/>
                     <Button Width="170" HorizontalAlignment="Left" Content="Open data folder" Click="OpenDataClicked"/>
                 </StackPanel>
             </TabItem>

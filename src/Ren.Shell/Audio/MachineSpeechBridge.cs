@@ -18,10 +18,12 @@ public static class MachineSpeechBridge
     public static async Task<object> InjectAsync(Uri coreBaseUri, string role, string text)
     {
         if (!role.Equals("operator", StringComparison.OrdinalIgnoreCase)
-            && !role.Equals("presence", StringComparison.OrdinalIgnoreCase))
+            && !role.Equals("presence", StringComparison.OrdinalIgnoreCase)
+            && !role.Equals("memory", StringComparison.OrdinalIgnoreCase)
+            && !role.Equals("research", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Unknown internal machine-speech channel");
-        if (string.IsNullOrWhiteSpace(text) || text.Length > 500)
-            throw new InvalidOperationException("Machine speech text must be between 1 and 500 characters");
+        if (string.IsNullOrWhiteSpace(text) || text.Length > 1000)
+            throw new InvalidOperationException("Machine speech text must be between 1 and 1000 characters");
 
         var samples = await Task.Run(() => Synthesize(text));
         var endpoint = new UriBuilder(coreBaseUri)
@@ -67,7 +69,7 @@ public static class MachineSpeechBridge
         };
     }
 
-    private static short[] Synthesize(string text)
+    public static short[] Synthesize(string text)
     {
         using var wave = new MemoryStream();
         // SpeechSynthesizer finalizes the WAV data length only when its output

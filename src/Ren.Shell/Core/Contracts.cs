@@ -75,15 +75,8 @@ public sealed record AdultModeStatus(
     [property: JsonPropertyName("changes_tool_permissions")] bool ChangesToolPermissions,
     string Storage);
 
-public sealed record FutureLocalModelStatus(
-    [property: JsonPropertyName("installed_by_ren")] bool InstalledByRen,
-    bool Configured,
-    bool Active,
-    string Detail);
-
 public sealed record PreferenceStatus(
     [property: JsonPropertyName("adult_mode")] AdultModeStatus AdultMode,
-    [property: JsonPropertyName("future_local_model")] FutureLocalModelStatus FutureLocalModel,
     [property: JsonPropertyName("load_error")] string LoadError);
 
 public sealed record CoreEvent(

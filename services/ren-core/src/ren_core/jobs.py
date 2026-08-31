@@ -62,6 +62,7 @@ class JobDirector:
         self._wake = asyncio.Event()
         self._stopping = False
         self._resource_locks: dict[str, asyncio.Lock] = {}
+        self._claim_lock = asyncio.Lock()
         self._claim_watchdogs: set[asyncio.Task[None]] = set()
         self._notification_tasks: set[asyncio.Task[None]] = set()
 
@@ -169,36 +170,39 @@ class JobDirector:
 
         A job may be dispatched more than once, especially after an approval.
         Claims are therefore scoped to the latest dispatch attempt instead of
-        permanently excluding every job that was ever claimed.
+        permanently excluding every job that was ever claimed. The whole
+        read-modify-write runs under a claim lock so two racing callers cannot
+        both observe and claim the same dispatch attempt.
         """
-        row = await self.db.fetch_one(
-            """
-            SELECT jobs.* FROM jobs
-            WHERE jobs.state='running'
-              AND EXISTS (
-                SELECT 1 FROM job_events dispatch
-                WHERE dispatch.job_id=jobs.id
-                  AND dispatch.event_type='operator_dispatch_started'
-              )
-              AND COALESCE((
-                SELECT MAX(claimed.id) FROM job_events claimed
-                WHERE claimed.job_id=jobs.id
-                  AND claimed.event_type='operator_claimed'
-              ), 0) < (
-                SELECT MAX(dispatch.id) FROM job_events dispatch
-                WHERE dispatch.job_id=jobs.id
-                  AND dispatch.event_type='operator_dispatch_started'
-              )
-            ORDER BY jobs.priority DESC, jobs.created_at ASC
-            LIMIT 1
-            """
-        )
-        if row is None:
-            return None
-        job_id = str(row["id"])
-        await self._event(job_id, "operator_claimed", {})
-        await self.set_progress(job_id, "Operator claimed job")
-        return await self.context(job_id)
+        async with self._claim_lock:
+            row = await self.db.fetch_one(
+                """
+                SELECT jobs.* FROM jobs
+                WHERE jobs.state='running'
+                  AND EXISTS (
+                    SELECT 1 FROM job_events dispatch
+                    WHERE dispatch.job_id=jobs.id
+                      AND dispatch.event_type='operator_dispatch_started'
+                  )
+                  AND COALESCE((
+                    SELECT MAX(claimed.id) FROM job_events claimed
+                    WHERE claimed.job_id=jobs.id
+                      AND claimed.event_type='operator_claimed'
+                  ), 0) < (
+                    SELECT MAX(dispatch.id) FROM job_events dispatch
+                    WHERE dispatch.job_id=jobs.id
+                      AND dispatch.event_type='operator_dispatch_started'
+                  )
+                ORDER BY jobs.priority DESC, jobs.created_at ASC
+                LIMIT 1
+                """
+            )
+            if row is None:
+                return None
+            job_id = str(row["id"])
+            await self._event(job_id, "operator_claimed", {})
+            await self.set_progress(job_id, "Operator claimed job")
+            return await self.context(job_id)
 
     async def list(self, limit: int = 50) -> list[JobRecord]:
         rows = await self.db.fetch_all(
@@ -231,20 +235,26 @@ class JobDirector:
         if target != current.state and target not in self.TRANSITIONS[current.state]:
             raise InvalidTransition(f"{current.state.value} -> {target.value}")
         now = datetime.now(UTC).isoformat()
-        await self.db.execute(
-            """
-            UPDATE jobs SET state=?, progress=?, result_json=?, error=?, updated_at=?
-            WHERE id=?
-            """,
-            (
-                target.value,
-                progress,
-                json.dumps(result, ensure_ascii=False) if result is not None else None,
-                error,
-                now,
-                job_id,
-            ),
+        changed = await self._apply_transition(
+            job_id, current.state.value, target, progress, result, error, now
         )
+        if changed == 0:
+            # Either a concurrent writer already moved the job, or the values
+            # were identical (a same-state no-op). Re-check and only retry when
+            # the transition is still legal from the freshly observed state.
+            latest = await self.get(job_id)
+            if latest is None:
+                raise KeyError(job_id)
+            if latest.state == target:
+                pass
+            elif target not in self.TRANSITIONS[latest.state]:
+                raise InvalidTransition(
+                    f"{latest.state.value} -> {target.value} (concurrent change)"
+                )
+            else:
+                await self._apply_transition(
+                    job_id, latest.state.value, target, progress, result, error, now
+                )
         await self._event(
             job_id,
             "state_changed",
@@ -277,6 +287,32 @@ class JobDirector:
             self._notification_tasks.add(task)
             task.add_done_callback(self._notification_tasks.discard)
         return updated
+
+    async def _apply_transition(
+        self,
+        job_id: str,
+        from_state: str,
+        target: JobState,
+        progress: str,
+        result: dict[str, Any] | None,
+        error: str | None,
+        now: str,
+    ) -> int:
+        return await self.db.execute(
+            """
+            UPDATE jobs SET state=?, progress=?, result_json=?, error=?, updated_at=?
+            WHERE id=? AND state=?
+            """,
+            (
+                target.value,
+                progress,
+                json.dumps(result, ensure_ascii=False) if result is not None else None,
+                error,
+                now,
+                job_id,
+                from_state,
+            ),
+        )
 
     async def _deliver_completion(self, job: JobRecord) -> None:
         if self._completion_notify is None:
@@ -427,6 +463,17 @@ class JobDirector:
             job = await self.get(row["job_id"])
             if job and job.state is JobState.AWAITING_APPROVAL:
                 await self.transition(row["job_id"], JobState.CANCELLED, "Approval denied")
+        elif state == "expired":
+            # An expired approval must never strand the held job. Return it to
+            # the queue so the retried tool call can request a fresh approval.
+            job = await self.get(row["job_id"])
+            if job and job.state is JobState.AWAITING_APPROVAL:
+                await self.transition(
+                    row["job_id"],
+                    JobState.QUEUED,
+                    "Approval expired; job returned to queue",
+                )
+                self._wake.set()
         await self.db.audit(actor, f"approval.{state}", approval_id, {"job_id": row["job_id"]})
         payload = {"id": approval_id, "job_id": row["job_id"], "state": state}
         await self.events.broadcast({"type": "approval.decided", "payload": payload})
@@ -540,6 +587,14 @@ class JobDirector:
                     await self.set_progress(job.id, "Waiting for Operator connection")
                     break
                 lock_key = self._resource_key(json.loads(row["context_json"]))
+                if len(self._resource_locks) > 256:
+                    stale_keys = [
+                        key
+                        for key, candidate in self._resource_locks.items()
+                        if not candidate.locked()
+                    ]
+                    for key in stale_keys:
+                        self._resource_locks.pop(key, None)
                 lock = self._resource_locks.setdefault(lock_key, asyncio.Lock())
                 if lock.locked():
                     break
@@ -552,13 +607,41 @@ class JobDirector:
                     try:
                         accepted = await self._dispatch(job)
                     except Exception as exc:
-                        accepted = False
-                        await self.transition(
-                            job.id,
-                            JobState.FAILED,
-                            "Operator dispatch failed",
-                            error=str(exc),
+                        # Transient bridge failure (WS drop, reconnect window, etc.)
+                        # should not permanently FAIL the job. Count prior failures
+                        # and re-queue for retry; only FAIL after 3 total attempts.
+                        prior_failures = await self.db.fetch_one(
+                            "SELECT COUNT(*) AS count FROM job_events "
+                            "WHERE job_id=? AND event_type='operator_dispatch_failed'",
+                            (job.id,),
                         )
+                        attempt = (int((prior_failures or {}).get("count", 0)) + 1)
+                        if attempt >= 3:
+                            await self.transition(
+                                job.id,
+                                JobState.FAILED,
+                                "Operator dispatch failed after 3 attempts",
+                                error=str(exc),
+                            )
+                            await self.db.audit(
+                                "system",
+                                "job.dispatch_failed_permanently",
+                                job.id,
+                                {"error": str(exc), "attempt": attempt},
+                            )
+                        else:
+                            await self.transition(
+                                job.id,
+                                JobState.QUEUED,
+                                f"Operator dispatch interrupted ({exc}); retry {attempt}/3",
+                            )
+                            await self._event(
+                                job.id,
+                                "operator_dispatch_failed",
+                                {"error": str(exc), "attempt": attempt},
+                            )
+                            self._wake.set()
+                        break
                     if not accepted:
                         latest = await self.get(job.id)
                         if latest and latest.state is JobState.RUNNING:
@@ -588,6 +671,7 @@ class JobDirector:
     async def _lease_watchdog(self) -> None:
         while not self._stopping:
             await asyncio.sleep(15)
+            await self._expire_stale_approvals()
             cutoff = (datetime.now(UTC) - self.OPERATOR_LEASE).isoformat()
             stale = await self.db.fetch_one(
                 "SELECT id FROM jobs WHERE state='running' AND updated_at < ? "
@@ -599,6 +683,39 @@ class JobDirector:
                     "Operator job lease expired without progress",
                     expected_job_id=str(stale["id"]),
                 )
+
+    async def _expire_stale_approvals(self) -> None:
+        """Expire pending approvals whose window elapsed while Ren ran or was
+        stopped, and return their held jobs to the queue instead of leaving
+        them stranded in `awaiting_approval` forever."""
+        now = datetime.now(UTC)
+        await self.db.execute(
+            """
+            UPDATE approvals
+            SET state='expired', decided_at=?, decided_by='system:expiry'
+            WHERE state='pending' AND expires_at <= ?
+            """,
+            (now.isoformat(), now.isoformat()),
+        )
+        held = await self.db.fetch_all(
+            """
+            SELECT id FROM jobs
+            WHERE state='awaiting_approval'
+              AND NOT EXISTS (
+                SELECT 1 FROM approvals
+                WHERE approvals.job_id = jobs.id AND approvals.state = 'pending'
+              )
+            ORDER BY created_at ASC
+            """
+        )
+        for row in held:
+            await self.transition(
+                str(row["id"]),
+                JobState.QUEUED,
+                "Approval expired; job returned to queue",
+            )
+        if held:
+            self._wake.set()
 
     async def _recover_interrupted_running(
         self, reason: str, *, expected_job_id: str | None = None

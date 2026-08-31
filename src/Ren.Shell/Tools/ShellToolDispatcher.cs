@@ -5,6 +5,7 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using Ren.Shell.Audio;
+using Ren.Shell.Core;
 using Ren.Shell.Interop;
 using Ren.Shell.Overlay;
 
@@ -27,6 +28,7 @@ public sealed class ShellToolDispatcher
 
     public void AttachCompanion(MainWindow companion) => _companion = companion;
     public void AttachCore(Uri coreBaseUri) => _coreBaseUri = coreBaseUri;
+    public object DesktopActivity() => _automation.ActivitySnapshot();
 
     public async Task<object> DispatchAsync(string name, JsonElement arguments)
     {
@@ -168,9 +170,7 @@ public sealed class ShellToolDispatcher
 
     private static object PresentWorkspaceArtifact(string path)
     {
-        var root = Path.GetFullPath(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Ren", "workspace"));
+        var root = Path.GetFullPath(Path.Combine(PortablePaths.DataDir, "workspace"));
         var candidate = Path.GetFullPath(path);
         var prefix = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         if (!candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
@@ -204,7 +204,18 @@ public sealed class ShellToolDispatcher
         if (mode == "foreground" && NativeMethods.GetWindowRect(foreground.Handle, out var windowRect) && windowRect.Width > 0 && windowRect.Height > 0)
             rectangle = new Rectangle(windowRect.Left, windowRect.Top, windowRect.Width, windowRect.Height);
         else if (mode == "virtual")
-            rectangle = new Rectangle((int)SystemParameters.VirtualScreenLeft, (int)SystemParameters.VirtualScreenTop, (int)SystemParameters.VirtualScreenWidth, (int)SystemParameters.VirtualScreenHeight);
+        {
+            // Build the virtual rectangle from physical monitor bounds. WPF's
+            // VirtualScreen* properties are DIPs, which diverge from the
+            // physical pixels CopyFromScreen and the returned coordinate
+            // metadata use at any display scale other than 100%.
+            var screens = System.Windows.Forms.Screen.AllScreens;
+            var left = screens.Min(screen => screen.Bounds.Left);
+            var top = screens.Min(screen => screen.Bounds.Top);
+            var right = screens.Max(screen => screen.Bounds.Right);
+            var bottom = screens.Max(screen => screen.Bounds.Bottom);
+            rectangle = new Rectangle(left, top, right - left, bottom - top);
+        }
         else
             rectangle = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
 
