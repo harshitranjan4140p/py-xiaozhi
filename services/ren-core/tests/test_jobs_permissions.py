@@ -147,10 +147,11 @@ async def test_operator_disconnect_requeues_claimed_job_from_durable_ledger(
         event["type"] == "operator_turn_interrupted"
         for event in context["events"]
     )
+    await director.stop()
 
 
 @pytest.mark.asyncio
-async def test_operator_disconnect_fails_after_three_interrupted_attempts(
+async def test_operator_disconnect_keeps_job_after_three_interrupted_attempts(
     tmp_path: Path,
 ) -> None:
     database = Database(tmp_path / "ren.db")
@@ -163,10 +164,11 @@ async def test_operator_disconnect_fails_after_three_interrupted_attempts(
 
     await director.operator_disconnected()
 
-    failed = await director.get(job.id)
-    assert failed is not None
-    assert failed.state is JobState.FAILED
-    assert "three" in failed.progress.lower()
+    recovered = await director.get(job.id)
+    assert recovered is not None
+    assert recovered.state is JobState.QUEUED
+    assert recovered.error is None
+    await director.stop()
 
 
 @pytest.mark.asyncio
@@ -200,6 +202,41 @@ async def test_productive_operator_disconnect_keeps_saved_research_for_retry(
     ]
     assert len(checkpoints) == 1
     assert checkpoints[0]["payload"]["tool_name"] == "ren.research.collect"
+    await director.stop()
+
+
+@pytest.mark.asyncio
+async def test_transport_dispatch_failures_never_fail_the_job(tmp_path: Path) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    director = JobDirector(database, EventHub())
+
+    async def broken_dispatch(_job) -> bool:
+        raise RuntimeError("socket recycled")
+
+    director.set_operator_dispatch(broken_dispatch)
+    director._schedule_retry = lambda _job_id, _attempt=1: None  # type: ignore[method-assign]
+    job = await director.create(JobCreate(goal="Persist through transport loss"))
+    await director.start()
+
+    for expected in range(1, 5):
+        if expected > 1:
+            director.wake()
+        for _ in range(100):
+            count = await database.fetch_one(
+                "SELECT COUNT(*) AS count FROM job_events "
+                "WHERE job_id=? AND event_type='operator_dispatch_failed'",
+                (job.id,),
+            )
+            if int((count or {}).get("count", 0)) >= expected:
+                break
+            await asyncio.sleep(0.01)
+
+    recovered = await director.get(job.id)
+    assert recovered is not None
+    assert recovered.state is JobState.QUEUED
+    assert recovered.error is None
+    await director.stop()
 
 
 @pytest.mark.asyncio

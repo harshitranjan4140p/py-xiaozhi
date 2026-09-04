@@ -33,6 +33,20 @@ def test_bing_results_are_normalized() -> None:
     }]
 
 
+def test_bing_tracking_results_are_decoded_to_source_url() -> None:
+    html = """
+    <li class="b_algo">
+      <h2><a href="https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLmNvbS9ndWlkZQ&amp;ntb=1">Guide</a></h2>
+      <div class="b_caption"><p>Useful evidence.</p></div>
+    </li>
+    """
+    assert WebResearchService._parse_bing(html, 5) == [{
+        "title": "Guide",
+        "url": "https://example.com/guide",
+        "snippet": "Useful evidence.",
+    }]
+
+
 def test_page_cleaning_reports_extractor() -> None:
     service = WebResearchService()
     result = service._clean_page(

@@ -30,13 +30,13 @@ $GitCmd = Join-Path $RenRoot ".tools\git\cmd"
 if (Test-Path -LiteralPath $GitCmd) { $env:PATH = "$GitCmd;$env:PATH" }
 $PytestCache = Join-Path $BuildTemp "pytest-cache"
 
-# Role introductions must always stay under 2000 tokens
+# Role introductions must always stay under 1500 tokens
 # (conservative estimate: 4 characters per token).
 Get-ChildItem (Join-Path $RenRoot "config\personas") -Filter "*.md" | ForEach-Object {
     $PersonaText = Get-Content -LiteralPath $_.FullName -Raw
     $PersonaTokens = [math]::Ceiling($PersonaText.Length / 4)
-    if ($PersonaTokens -ge 2000) {
-        throw "$($_.Name) role introduction is about $PersonaTokens tokens; the limit is 2000"
+    if ($PersonaTokens -ge 1500) {
+        throw "$($_.Name) role introduction is about $PersonaTokens tokens; the limit is 1500"
     }
 }
 

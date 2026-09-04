@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import ipaddress
 import socket
 from typing import Any
@@ -268,7 +269,9 @@ class WebResearchService:
             anchor = row.select_one("h2 a")
             if anchor is None:
                 continue
-            target = str(anchor.get("href") or "")
+            target = WebResearchService._normalize_bing_target(
+                str(anchor.get("href") or "")
+            )
             if not target.startswith(("http://", "https://")):
                 continue
             snippet = row.select_one(".b_caption p")
@@ -282,3 +285,25 @@ class WebResearchService:
             if len(results) >= limit:
                 break
         return results
+
+    @staticmethod
+    def _normalize_bing_target(target: str) -> str:
+        """Decode Bing's `ck/a` wrapper so extraction reaches the real source."""
+
+        parsed = urlparse(target)
+        host = (parsed.hostname or "").lower()
+        if host not in {"bing.com", "www.bing.com"} or not parsed.path.startswith(
+            "/ck/"
+        ):
+            return target
+        encoded = parse_qs(parsed.query).get("u", [""])[0]
+        if encoded.startswith("a1"):
+            encoded = encoded[2:]
+        if not encoded:
+            return ""
+        try:
+            padded = encoded + "=" * (-len(encoded) % 4)
+            decoded = base64.urlsafe_b64decode(padded).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return ""
+        return decoded if decoded.startswith(("http://", "https://")) else ""

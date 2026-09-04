@@ -25,8 +25,6 @@ class InvalidTransition(ValueError):
 
 class JobDirector:
     OPERATOR_LEASE = timedelta(seconds=90)
-    OPERATOR_IDLE_ATTEMPTS = 3
-    OPERATOR_PRODUCTIVE_ATTEMPTS = 8
     CHECKPOINT_TOOLS = {
         "ren.web.search",
         "ren.web.extract",
@@ -74,6 +72,7 @@ class JobDirector:
         self._claim_lock = asyncio.Lock()
         self._claim_watchdogs: set[asyncio.Task[None]] = set()
         self._notification_tasks: set[asyncio.Task[None]] = set()
+        self._retry_tasks: dict[str, asyncio.Task[None]] = {}
 
     def set_operator_dispatch(self, callback: OperatorDispatch) -> None:
         self._dispatch = callback
@@ -84,6 +83,32 @@ class JobDirector:
     def wake(self) -> None:
         """Retry queued work after an external capability becomes available."""
         self._wake.set()
+
+    def _schedule_retry(self, job_id: str, attempt: int = 1) -> None:
+        """Retry transport failures without turning them into job failures."""
+
+        existing = self._retry_tasks.get(job_id)
+        if existing is not None and not existing.done():
+            return
+        delay = min(60.0, max(5.0, float(attempt) * 10.0))
+
+        async def wake_later() -> None:
+            try:
+                await asyncio.sleep(delay)
+                current = await self.get(job_id)
+                if (
+                    not self._stopping
+                    and current is not None
+                    and current.state is JobState.QUEUED
+                ):
+                    self._wake.set()
+            finally:
+                if self._retry_tasks.get(job_id) is asyncio.current_task():
+                    self._retry_tasks.pop(job_id, None)
+
+        self._retry_tasks[job_id] = asyncio.create_task(
+            wake_later(), name=f"operator-retry-{job_id}"
+        )
 
     async def start(self) -> None:
         self._stopping = False
@@ -113,6 +138,11 @@ class JobDirector:
         if self._notification_tasks:
             await asyncio.gather(*self._notification_tasks, return_exceptions=True)
         self._notification_tasks.clear()
+        for task in list(self._retry_tasks.values()):
+            task.cancel()
+        if self._retry_tasks:
+            await asyncio.gather(*self._retry_tasks.values(), return_exceptions=True)
+        self._retry_tasks.clear()
 
     async def create(self, create: JobCreate) -> JobRecord:
         job = JobRecord(
@@ -639,40 +669,25 @@ class JobDirector:
                     try:
                         accepted = await self._dispatch(job)
                     except Exception as exc:
-                        # Transient bridge failure (WS drop, reconnect window, etc.)
-                        # should not permanently FAIL the job. Count prior failures
-                        # and re-queue for retry; only FAIL after 3 total attempts.
+                        # A socket can disappear between readiness and handoff.
+                        # Preserve the job: transport failure is not task failure.
                         prior_failures = await self.db.fetch_one(
                             "SELECT COUNT(*) AS count FROM job_events "
                             "WHERE job_id=? AND event_type='operator_dispatch_failed'",
                             (job.id,),
                         )
                         attempt = (int((prior_failures or {}).get("count", 0)) + 1)
-                        if attempt >= 3:
-                            await self.transition(
-                                job.id,
-                                JobState.FAILED,
-                                "Operator dispatch failed after 3 attempts",
-                                error=str(exc),
-                            )
-                            await self.db.audit(
-                                "system",
-                                "job.dispatch_failed_permanently",
-                                job.id,
-                                {"error": str(exc), "attempt": attempt},
-                            )
-                        else:
-                            await self.transition(
-                                job.id,
-                                JobState.QUEUED,
-                                f"Operator dispatch interrupted ({exc}); retry {attempt}/3",
-                            )
-                            await self._event(
-                                job.id,
-                                "operator_dispatch_failed",
-                                {"error": str(exc), "attempt": attempt},
-                            )
-                            self._wake.set()
+                        await self.transition(
+                            job.id,
+                            JobState.QUEUED,
+                            f"Operator handoff interrupted ({exc}); retrying when ready",
+                        )
+                        await self._event(
+                            job.id,
+                            "operator_dispatch_failed",
+                            {"error": str(exc), "attempt": attempt, "retrying": True},
+                        )
+                        self._schedule_retry(job.id, attempt)
                         break
                     if not accepted:
                         latest = await self.get(job.id)
@@ -682,6 +697,12 @@ class JobDirector:
                                 JobState.QUEUED,
                                 "Operator unavailable; will retry",
                             )
+                            await self._event(
+                                job.id,
+                                "operator_dispatch_deferred",
+                                {"reason": "operator_not_tools_ready"},
+                            )
+                            self._schedule_retry(job.id)
                         break
                     latest = await self.get(job.id)
                     if latest is None or latest.state is not JobState.RUNNING:
@@ -778,11 +799,6 @@ class JobDirector:
             (job_id, int((latest_notification or {}).get("id") or 0)),
         )
         productive = checkpoint is not None
-        max_attempts = (
-            self.OPERATOR_PRODUCTIVE_ATTEMPTS
-            if productive
-            else self.OPERATOR_IDLE_ATTEMPTS
-        )
         await self._event(
             job_id,
             "operator_turn_interrupted",
@@ -790,21 +806,9 @@ class JobDirector:
                 "reason": reason,
                 "attempt": attempts,
                 "productive": productive,
-                "max_attempts": max_attempts,
+                "retrying": True,
             },
         )
-        if attempts >= max_attempts:
-            attempt_label = "three" if max_attempts == 3 else str(max_attempts)
-            await self.transition(
-                job_id,
-                JobState.FAILED,
-                f"Operator could not finish after {attempt_label} durable attempts",
-                error=(
-                    f"{reason}. The job history and partial tool effects were preserved; "
-                    "review the tool/connection status and retry."
-                ),
-            )
-            return
         await self.transition(
             job_id,
             JobState.QUEUED,
@@ -814,7 +818,7 @@ class JobDirector:
                 else "Operator turn was interrupted; resuming from the durable job ledger"
             ),
         )
-        self._wake.set()
+        self._schedule_retry(job_id, attempts)
 
     async def _ensure_operator_claim(self, job_id: str) -> None:
         await asyncio.sleep(30)
@@ -840,24 +844,12 @@ class JobDirector:
             "SELECT COUNT(*) AS count FROM job_events WHERE job_id=? AND event_type='operator_notified'",
             (job_id,),
         )
-        if attempts is not None and int(attempts["count"]) >= 3:
-            await self.transition(
-                job_id,
-                JobState.FAILED,
-                "Operator did not claim the job",
-                error=(
-                    "Operator connected and received three finalized handoffs but never "
-                    "called ren.jobs.claim. Paste the current Ren Operator role introduction "
-                    "into the XiaoZhi console, save it, reconnect Operator, and retry."
-                ),
-            )
-            return
         await self.transition(
             job_id,
             JobState.QUEUED,
-            "Operator did not claim the prompt; retrying",
+            "Operator did not claim the prompt; preserving job and retrying",
         )
-        self._wake.set()
+        self._schedule_retry(job_id, int((attempts or {}).get("count", 1)))
 
     async def _event(
         self, job_id: str, event_type: str, payload: dict[str, Any]
