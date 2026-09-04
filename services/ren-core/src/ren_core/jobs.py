@@ -25,6 +25,15 @@ class InvalidTransition(ValueError):
 
 class JobDirector:
     OPERATOR_LEASE = timedelta(seconds=90)
+    OPERATOR_IDLE_ATTEMPTS = 3
+    OPERATOR_PRODUCTIVE_ATTEMPTS = 8
+    CHECKPOINT_TOOLS = {
+        "ren.web.search",
+        "ren.web.extract",
+        "ren.research.collect",
+        "ren.github.search",
+        "ren.github.inspect",
+    }
     TRANSITIONS: dict[JobState, set[JobState]] = {
         JobState.CAPTURED: {JobState.CLARIFYING, JobState.QUEUED, JobState.CANCELLED},
         JobState.CLARIFYING: {JobState.QUEUED, JobState.CANCELLED},
@@ -381,6 +390,29 @@ class JobDirector:
             )
         return job_id
 
+    async def record_tool_checkpoint(
+        self, job_id: str, tool_name: str, result: dict[str, Any]
+    ) -> None:
+        """Persist bounded public-research evidence across XiaoZhi reconnects.
+
+        Background voice sessions are short-lived. Without a durable checkpoint,
+        a productive Operator loses every search result when the cloud closes the
+        turn and starts again from zero on reconnect.
+        """
+
+        if tool_name not in self.CHECKPOINT_TOOLS:
+            return
+        encoded = json.dumps(result, ensure_ascii=False, default=str)
+        await self._event(
+            job_id,
+            "operator_tool_checkpoint",
+            {
+                "tool_name": tool_name,
+                "result_json": encoded[:8000],
+                "truncated": len(encoded) > 8000,
+            },
+        )
+
     async def operator_disconnected(self) -> None:
         """Return an interrupted claimed turn to the durable queue immediately."""
 
@@ -735,16 +767,38 @@ class JobDirector:
             (job_id,),
         )
         attempts = int((attempts_row or {}).get("count", 0))
+        latest_notification = await self.db.fetch_one(
+            "SELECT MAX(id) AS id FROM job_events "
+            "WHERE job_id=? AND event_type='operator_notified'",
+            (job_id,),
+        )
+        checkpoint = await self.db.fetch_one(
+            "SELECT 1 FROM job_events WHERE job_id=? "
+            "AND event_type='operator_tool_checkpoint' AND id>? LIMIT 1",
+            (job_id, int((latest_notification or {}).get("id") or 0)),
+        )
+        productive = checkpoint is not None
+        max_attempts = (
+            self.OPERATOR_PRODUCTIVE_ATTEMPTS
+            if productive
+            else self.OPERATOR_IDLE_ATTEMPTS
+        )
         await self._event(
             job_id,
             "operator_turn_interrupted",
-            {"reason": reason, "attempt": attempts},
+            {
+                "reason": reason,
+                "attempt": attempts,
+                "productive": productive,
+                "max_attempts": max_attempts,
+            },
         )
-        if attempts >= 3:
+        if attempts >= max_attempts:
+            attempt_label = "three" if max_attempts == 3 else str(max_attempts)
             await self.transition(
                 job_id,
                 JobState.FAILED,
-                "Operator could not finish after three durable attempts",
+                f"Operator could not finish after {attempt_label} durable attempts",
                 error=(
                     f"{reason}. The job history and partial tool effects were preserved; "
                     "review the tool/connection status and retry."
@@ -754,7 +808,11 @@ class JobDirector:
         await self.transition(
             job_id,
             JobState.QUEUED,
-            "Operator turn was interrupted; resuming from the durable job ledger",
+            (
+                "Operator turn ended; resuming with saved research checkpoints"
+                if productive
+                else "Operator turn was interrupted; resuming from the durable job ledger"
+            ),
         )
         self._wake.set()
 

@@ -516,8 +516,6 @@ class RenToolRouter:
         research_agent = {
             "ren.tools.catalog",
             "ren.time.now",
-            "ren.web.search",
-            "ren.web.extract",
             "ren.research.collect",
             "ren.github.search",
             "ren.github.inspect",
@@ -552,14 +550,17 @@ class RenToolRouter:
         if handler is None or name not in visible:
             return _result({"error": f"Tool is unavailable to {role.value}: {name}"}, error=True)
         heartbeat: asyncio.Task[None] | None = None
+        active_job_id: str | None = None
         if role is AgentRole.OPERATOR:
-            await self.jobs.heartbeat_operator(name, record_event=True)
+            active_job_id = await self.jobs.heartbeat_operator(name, record_event=True)
             heartbeat = asyncio.create_task(
                 self._pulse_operator_lease(name),
                 name=f"operator-tool-heartbeat-{name}",
             )
         try:
             payload = await handler(role, {**arguments, "_tool_name": name})
+            if active_job_id is not None:
+                await self.jobs.record_tool_checkpoint(active_job_id, name, payload)
             return _result(payload)
         except Exception as exc:
             return _result({"error": str(exc)}, error=True)
@@ -1243,13 +1244,16 @@ class RenToolRouter:
         return timer.model_dump(mode="json")
 
     async def _jobs_delegate(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        context = dict(args.get("context") or {})
+        if args.get("allow_user_browser_control") is True:
+            context["allow_user_browser_control"] = True
         job = await self.jobs.create(
             JobCreate(
                 goal=str(args["goal"]),
                 constraints=[str(value) for value in args.get("constraints", [])],
                 source=role.value,
                 priority=int(args.get("priority", 50)),
-                context=args.get("context", {}),
+                context=context,
             )
         )
         return {"job_id": job.id, "state": job.state.value, "message": "Background job accepted"}
@@ -2032,7 +2036,7 @@ class RenToolRouter:
             _tool("ren.timer.set", "Set a persistent local timer. It visibly alerts the user and survives a Ren restart.", {"duration_seconds": {"type": "integer", "minimum": 1, "maximum": 604800}, "label": string}, ["duration_seconds"]),
             _tool("ren.timer.list", "List active timers, or include recent finished and cancelled timers.", {"include_inactive": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}),
             _tool("ren.timer.cancel", "Cancel an active local timer by identifier.", {"timer_id": string}, ["timer_id"]),
-            _tool("ren.jobs.delegate", "Create an asynchronous Operator job and immediately return its identifier.", {"goal": string, "constraints": {"type": "array", "items": string}, "priority": {"type": "integer", "minimum": 0, "maximum": 100}, "context": {"type": "object"}}, ["goal"]),
+            _tool("ren.jobs.delegate", "Create an asynchronous Operator job and immediately return its identifier. Set allow_user_browser_control=true only when the user explicitly asked Ren to control their currently open personal browser tab.", {"goal": string, "constraints": {"type": "array", "items": string}, "priority": {"type": "integer", "minimum": 0, "maximum": 100}, "allow_user_browser_control": {"type": "boolean", "default": False}, "context": {"type": "object"}}, ["goal"]),
             _tool("ren.jobs.status", "Get current background job progress.", {"job_id": job_id}, ["job_id"]),
             _tool("ren.jobs.latest", "Get the most recently finished background job, including its exact result or error.", {}),
             _tool("ren.jobs.cancel", "Cancel a background job.", {"job_id": job_id}, ["job_id"]),

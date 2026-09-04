@@ -58,6 +58,37 @@ async def test_failed_handshake_closes_connection_and_allows_retry(monkeypatch: 
 
 
 @pytest.mark.asyncio
+async def test_receive_failure_emits_one_terminal_event() -> None:
+    class FailingConnection(FakeConnection):
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise RuntimeError("socket reset")
+
+    identity = IdentityRecord(
+        role=AgentRole.OPERATOR,
+        device_id="02:00:00:00:00:02",
+        client_id="test-operator",
+        serial_number="SN-OPERATOR",
+        hmac_key="test-key",
+    )
+    events: list[dict[str, Any]] = []
+
+    async def capture(role: AgentRole, message: dict[str, Any]) -> None:
+        events.append(message)
+
+    session = XiaoZhiSession(
+        AgentRole.OPERATOR, identity, FakeTools(), capture, ignore_audio
+    )
+    session.connection = FailingConnection()  # type: ignore[assignment]
+
+    await session._receive_loop()
+
+    assert [event["type"] for event in events] == ["connection_error"]
+
+
+@pytest.mark.asyncio
 async def test_manager_stop_awaits_and_clears_background_tasks() -> None:
     manager = object.__new__(XiaoZhiManager)
     manager._stopping = False
@@ -374,6 +405,49 @@ async def test_research_dispatch_uses_its_private_manual_channel() -> None:
         ("start", ("manual", False)),
         ("finish", None),
     ]
+
+
+@pytest.mark.asyncio
+async def test_manager_starts_paired_roles_concurrently() -> None:
+    active = 0
+    peak_active = 0
+
+    class FakeActivation:
+        async def request_configuration(self, identity: IdentityRecord) -> None:
+            nonlocal active, peak_active
+            active += 1
+            peak_active = max(peak_active, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+
+    class FakeXiaoZhiSettings:
+        auto_connect = False
+
+    class FakeSettings:
+        xiaozhi = FakeXiaoZhiSettings()
+
+    def identity(role: AgentRole) -> IdentityRecord:
+        return IdentityRecord(
+            role=role,
+            device_id=f"02:00:00:00:00:0{len(role.value)}",
+            client_id=f"test-{role.value}",
+            serial_number=f"SN-{role.value}",
+            hmac_key="test-key",
+            paired=True,
+        )
+
+    manager = object.__new__(XiaoZhiManager)
+    manager.settings = FakeSettings()
+    manager.activation = FakeActivation()
+    manager.identities = {
+        AgentRole.PRESENCE: identity(AgentRole.PRESENCE),
+        AgentRole.OPERATOR: identity(AgentRole.OPERATOR),
+    }
+    manager._desired_connected = {role: False for role in AgentRole}
+
+    await manager.start()
+
+    assert peak_active == 2
 
 
 @pytest.mark.asyncio

@@ -328,6 +328,7 @@ class XiaoZhiSession:
         connection = self.connection
         if connection is None:
             return
+        terminal_event_sent = False
         try:
             async for raw in connection:
                 if isinstance(raw, bytes):
@@ -352,6 +353,7 @@ class XiaoZhiSession:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            terminal_event_sent = True
             await self.on_json(
                 self.role, {"type": "connection_error", "message": str(exc)}
             )
@@ -359,12 +361,17 @@ class XiaoZhiSession:
             self.connection = None
             self.listening = False
             self.speaking = False
-            try:
-                await self.on_json(
-                    self.role, {"type": "connection_closed", "message": "XiaoZhi session closed"}
-                )
-            except Exception:
-                pass
+            if not terminal_event_sent:
+                try:
+                    await self.on_json(
+                        self.role,
+                        {
+                            "type": "connection_closed",
+                            "message": "XiaoZhi session closed",
+                        },
+                    )
+                except Exception:
+                    pass
 
     async def _handle_stt(self, message: dict[str, Any]) -> bool:
         """Authorize a final transcript, or silently reopen listening.

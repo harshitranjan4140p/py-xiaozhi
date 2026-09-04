@@ -170,6 +170,39 @@ async def test_operator_disconnect_fails_after_three_interrupted_attempts(
 
 
 @pytest.mark.asyncio
+async def test_productive_operator_disconnect_keeps_saved_research_for_retry(
+    tmp_path: Path,
+) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    director = JobDirector(database, EventHub())
+    job = await director.create(JobCreate(goal="Research a source-backed comparison"))
+    await director.transition(job.id, JobState.RUNNING, "Third dispatch")
+    for _ in range(3):
+        await director._event(job.id, "operator_notified", {})
+    await director.record_tool_checkpoint(
+        job.id,
+        "ren.research.collect",
+        {"sources": [{"url": "https://example.com", "text": "evidence"}]},
+    )
+
+    await director.operator_disconnected()
+
+    recovered = await director.get(job.id)
+    assert recovered is not None
+    assert recovered.state is JobState.QUEUED
+    assert "saved research checkpoints" in recovered.progress
+    context = await director.context(job.id)
+    assert context is not None
+    checkpoints = [
+        event for event in context["events"]
+        if event["type"] == "operator_tool_checkpoint"
+    ]
+    assert len(checkpoints) == 1
+    assert checkpoints[0]["payload"]["tool_name"] == "ren.research.collect"
+
+
+@pytest.mark.asyncio
 async def test_full_autonomy_releases_existing_approval_holds(tmp_path: Path) -> None:
     database = Database(tmp_path / "ren.db")
     await database.initialize()
@@ -283,11 +316,10 @@ async def test_role_tool_layers(tmp_path: Path) -> None:
         "ren.research.missions.complete",
         "ren.research.missions.fail",
         "ren.research.collect",
-        "ren.web.search",
-        "ren.web.extract",
         "ren.github.search",
         "ren.github.inspect",
     } <= research
+    assert {"ren.web.search", "ren.web.extract"}.isdisjoint(research)
     assert not {
         "ren.capabilities.ensure",
         "ren.codex.run",

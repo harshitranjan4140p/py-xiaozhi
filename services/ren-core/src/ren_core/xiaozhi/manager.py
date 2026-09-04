@@ -67,15 +67,26 @@ class XiaoZhiManager:
 
     async def start(self) -> None:
         self._stopping = False
-        for role, identity in self.identities.items():
-            if identity.paired:
-                try:
-                    await self.activation.request_configuration(identity)
-                    if self.settings.xiaozhi.auto_connect:
-                        self._desired_connected[role] = True
-                        await self.connect(role)
-                except Exception as exc:
-                    await self._set_state(role, AgentState.ERROR, str(exc))
+        await asyncio.gather(
+            *(
+                self._start_paired_role(role, identity)
+                for role, identity in self.identities.items()
+                if identity.paired
+            )
+        )
+
+    async def _start_paired_role(
+        self, role: AgentRole, identity: IdentityRecord
+    ) -> None:
+        """Refresh and connect one role without delaying the other roles."""
+
+        try:
+            await self.activation.request_configuration(identity)
+            if self.settings.xiaozhi.auto_connect:
+                self._desired_connected[role] = True
+                await self.connect(role)
+        except Exception as exc:
+            await self._set_state(role, AgentState.ERROR, str(exc))
 
     async def stop(self) -> None:
         self._stopping = True
@@ -282,8 +293,10 @@ class XiaoZhiManager:
                     "role": "research",
                     "text": (
                         "Internal Ren research mission. Stay silent. Call ren research "
-                        "missions claim now. Use the claimed topic and privacy-filtered "
-                        "interest profile with public sources and no state-changing actions. "
+                        "missions claim now. Then call ren research collect once for the "
+                        "claimed query; it already searches and extracts multiple public sources. "
+                        "Do not issue repeated near-duplicate searches. Use the claimed topic and "
+                        "privacy-filtered interest profile with no state-changing actions. "
                         "Finish through ren research missions complete with citations, a "
                         "provisional Ren position, and calibrated scores, "
                         "or ren research missions fail."
