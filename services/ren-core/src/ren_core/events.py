@@ -18,11 +18,17 @@ class ShellClient:
     can_execute_tools: bool = False
 
 
+@dataclass(slots=True)
+class PendingShellRequest:
+    executor_key: int
+    future: asyncio.Future[dict[str, Any]]
+
+
 class EventHub:
     def __init__(self) -> None:
         self._shells: set[int] = set()
         self._clients: dict[int, ShellClient] = {}
-        self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._pending: dict[str, PendingShellRequest] = {}
         self._guard = asyncio.Lock()
         self._tool_shell_ready: Callable[[], None] | None = None
         # Volatile by design: this never enters the memory database or writes
@@ -46,6 +52,17 @@ class EventHub:
         async with self._guard:
             self._shells.discard(key)
             self._clients.pop(key, None)
+            abandoned = [
+                request_id
+                for request_id, pending in self._pending.items()
+                if pending.executor_key == key
+            ]
+            for request_id in abandoned:
+                pending = self._pending.pop(request_id)
+                if not pending.future.done():
+                    pending.future.set_exception(
+                        RuntimeError("Ren Shell tool bridge disconnected")
+                    )
 
     async def receive(self, key: int, message: dict[str, Any]) -> None:
         if message.get("type") == "shell.hello":
@@ -66,25 +83,40 @@ class EventHub:
                 if activity is not None:
                     previous = self._desktop_activity[-1] if self._desktop_activity else None
                     if previous is None or self._activity_identity(previous) != self._activity_identity(activity):
+                        if previous is not None:
+                            previous["ended_at"] = activity["observed_at"]
+                            previous["duration_seconds"] = self._duration_seconds(
+                                previous.get("started_at") or previous.get("observed_at"),
+                                activity["observed_at"],
+                            )
+                        activity["started_at"] = activity["observed_at"]
                         self._desktop_activity.append(activity)
                     else:
                         # Refresh the observation time without filling the ring
                         # with identical foreground-window heartbeats.
+                        activity["started_at"] = previous.get(
+                            "started_at", previous["observed_at"]
+                        )
                         self._desktop_activity[-1] = activity
             return
         if message.get("type") != "tool.result":
             return
         request_id = str(message.get("request_id", ""))
-        future = self._pending.pop(request_id, None)
-        if future and not future.done():
-            future.set_result(message.get("payload", {}))
+        pending = self._pending.get(request_id)
+        if pending is None or pending.executor_key != key:
+            return
+        self._pending.pop(request_id, None)
+        if not pending.future.done():
+            pending.future.set_result(message.get("payload", {}))
 
     async def broadcast(self, message: dict[str, Any]) -> None:
         clients = list(self._clients.items())
-        for key, _ in clients:
-            try:
-                await self.send_to(key, message)
-            except Exception:
+        results = await asyncio.gather(
+            *(self.send_to(key, message) for key, _ in clients),
+            return_exceptions=True,
+        )
+        for (key, _), result in zip(clients, results, strict=True):
+            if isinstance(result, BaseException):
                 await self.detach(key)
 
     async def send_to(self, key: int, message: dict[str, Any]) -> None:
@@ -116,8 +148,8 @@ class EventHub:
         request_id = str(uuid4())
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, Any]] = loop.create_future()
-        self._pending[request_id] = future
         key = executors[0][0]
+        self._pending[request_id] = PendingShellRequest(key, future)
         try:
             await self.send_to(
                 key,
@@ -142,13 +174,58 @@ class EventHub:
     def desktop_activity(self, limit: int = 20) -> dict[str, Any]:
         count = max(1, min(int(limit), 120))
         items = list(self._desktop_activity)[-count:]
+        latest = items[-1] if items else None
+        now = datetime.now(UTC)
+        observed_at = self._parse_time(latest.get("observed_at")) if latest else None
+        started_at = self._parse_time(latest.get("started_at")) if latest else None
+        freshness_seconds = (
+            max(0.0, (now - observed_at).total_seconds())
+            if observed_at is not None
+            else None
+        )
+        is_stale = freshness_seconds is None or freshness_seconds > 45
+        shell_connected = self.connected_tool_shells > 0
+        active_until = observed_at if is_stale or not shell_connected else now
+        active_for_seconds = (
+            max(0.0, (active_until - started_at).total_seconds())
+            if active_until is not None and started_at is not None
+            else None
+        )
+        recent_processes: list[str] = []
+        for item in reversed(items):
+            process = str(item.get("process") or "")
+            if process and process not in recent_processes:
+                recent_processes.append(process)
+            if len(recent_processes) >= 8:
+                break
+        current = None
+        if latest is not None:
+            current = {
+                "process": latest.get("process"),
+                "process_id": latest.get("process_id"),
+                "window": latest.get("window"),
+                "focus": latest.get("focus"),
+            }
         return {
             "ok": True,
             "volatile": True,
             "persisted": False,
             "captures_images": False,
             "items": items,
-            "latest": items[-1] if items else None,
+            "latest": latest,
+            "summary": {
+                "aware": latest is not None and not is_stale and shell_connected,
+                "has_observation": latest is not None,
+                "is_stale": is_stale,
+                "freshness_seconds": freshness_seconds,
+                "current_started_at": latest.get("started_at") if latest else None,
+                "last_observed_at": latest.get("observed_at") if latest else None,
+                "active_for_seconds": active_for_seconds,
+                "current": current,
+                "recent_processes": recent_processes,
+                "activity_changes": max(0, len(items) - 1),
+                "shell_connected": shell_connected,
+            },
         }
 
     @staticmethod
@@ -197,3 +274,21 @@ class EventHub:
             focus.get("control_type"),
             focus.get("automation_id"),
         )
+
+    @staticmethod
+    def _parse_time(value: Any) -> datetime | None:
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+
+    @classmethod
+    def _duration_seconds(cls, start: Any, end: Any) -> float | None:
+        started_at = cls._parse_time(start)
+        ended_at = cls._parse_time(end)
+        if started_at is None or ended_at is None:
+            return None
+        return max(0.0, (ended_at - started_at).total_seconds())

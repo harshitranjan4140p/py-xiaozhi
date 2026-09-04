@@ -234,6 +234,31 @@ async def test_explicit_conversation_learning_is_durable_and_reinforced(
 
 
 @pytest.mark.asyncio
+async def test_explicit_project_work_is_learned_without_desktop_history(
+    tmp_path: Path,
+) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    store = MemoryStore(database)
+    await store.start_session(session_id="project-awareness")
+
+    await store.record_exchange(
+        "I'm building EV from Spider-Man: Brand New Day.",
+        "I understand the project.",
+    )
+    matches = await store.search("Brand New Day", limit=10)
+    learned = [item for item in matches if "project-state" in item.tags]
+
+    assert len(learned) == 1
+    assert learned[0].tier == MemoryTier.MEDIUM
+    assert learned[0].content == "I'm building EV from Spider-Man: Brand New Day."
+    assert str(learned[0].metadata["memory_key"]).startswith(
+        "learned.project-state."
+    )
+    assert "desktop" not in learned[0].tags
+
+
+@pytest.mark.asyncio
 async def test_verified_task_outcomes_become_reversible_procedural_memory(
     tmp_path: Path,
 ) -> None:

@@ -79,6 +79,8 @@ async def test_persona_tools_routing(tmp_path: Path) -> None:
     assert "ren.persona.status" in tool_names
     assert "ren.persona.opinion.query" in tool_names
     assert "ren.persona.opinion.form" in tool_names
+    assert "ren.persona.opinion.resolve" in tool_names
+    assert "ren.runtime.performance" in tool_names
 
     # Call ren.persona.status
     status_result = await router.call_tool(AgentRole.PRESENCE, "ren.persona.status", {})
@@ -110,3 +112,18 @@ async def test_persona_tools_routing(tmp_path: Path) -> None:
         AgentRole.PRESENCE, "ren.persona.opinion.query", {"query": "deterministic state"}
     )
     assert "distributed_systems" in new_query["content"][0]["text"]
+
+    resolved = await router.call_tool(
+        AgentRole.PRESENCE,
+        "ren.persona.opinion.resolve",
+        {"query": "deterministic state machines"},
+    )
+    assert '"state": "existing"' in resolved["content"][0]["text"]
+
+    await router.prefetch_context(AgentRole.PRESENCE, "deterministic state machines")
+    context = await router.call_tool(
+        AgentRole.PRESENCE,
+        "ren.context.query",
+        {"query": "deterministic state machines"},
+    )
+    assert '"cache_hit": true' in context["content"][0]["text"]

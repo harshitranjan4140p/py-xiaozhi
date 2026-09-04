@@ -132,7 +132,7 @@ async def test_dry_run_audit_is_read_only(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_quality_edit_commits_on_branch_and_rolls_back_on_failure(
+async def test_quality_edit_commits_success_and_retains_failure_branch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _ensure_git_on_path(monkeypatch)
@@ -166,8 +166,46 @@ async def test_quality_edit_commits_on_branch_and_rolls_back_on_failure(
         )
         failed = await company.run_cycle_now(kind="project", project_id=failing["id"])
         assert failed["state"] == "failed"
+        assert failed["branch"].startswith("ren-improve/")
         row = await company._project(failing["id"])
         assert row is not None and row["consecutive_errors"] == 1
+    finally:
+        await company.stop()
+
+
+@pytest.mark.asyncio
+async def test_quality_edit_refuses_a_dirty_user_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ensure_git_on_path(monkeypatch)
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    project_root = tmp_path / "dirty-app"
+    project_root.mkdir()
+    _git_repo(project_root)
+    user_file = project_root / "main.txt"
+    user_file.write_text("user work in progress\n", encoding="utf-8")
+    agy = AntigravityCliService(
+        AntigravitySettings(executable=_write_fake_agy(tmp_path))
+    )
+    company = CompanyService(
+        database,
+        EventHub(),
+        agy,
+        CompanySettings(enabled=True, dry_run=False),
+        tmp_path,
+        "Asia/Kolkata",
+    )
+    await company.start()
+    try:
+        project = await company.add_project(str(project_root), "dirty-app")
+        result = await company.run_cycle_now(kind="project", project_id=project["id"])
+
+        assert result["state"] == "failed"
+        assert "uncommitted changes" in result["error"]
+        assert result["branch"] == ""
+        assert user_file.read_text(encoding="utf-8") == "user work in progress\n"
+        assert not (project_root / "ren-agent-fix.txt").exists()
     finally:
         await company.stop()
 

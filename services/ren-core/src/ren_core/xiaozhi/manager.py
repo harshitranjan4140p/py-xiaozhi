@@ -87,8 +87,18 @@ class XiaoZhiManager:
             task.cancel()
         for task in list(self._reconnect_tasks.values()):
             task.cancel()
-        for session in list(self.sessions.values()):
-            await session.disconnect()
+        background_tasks = {
+            *self._pairing_tasks.values(),
+            *self._reconnect_tasks.values(),
+        }
+        if background_tasks:
+            await asyncio.gather(*background_tasks, return_exceptions=True)
+        self._pairing_tasks.clear()
+        self._reconnect_tasks.clear()
+        await asyncio.gather(
+            *(session.disconnect() for session in self.sessions.values()),
+            return_exceptions=True,
+        )
         self.sessions.clear()
 
     async def begin_pairing(self, role: AgentRole) -> dict[str, Any]:
@@ -133,6 +143,15 @@ class XiaoZhiManager:
             self.tools,
             self._on_json,
             self._on_audio,
+            wake_words=(
+                self.settings.xiaozhi.wake_words
+                if role is AgentRole.PRESENCE
+                and self.settings.xiaozhi.wake_word_required
+                else ()
+            ),
+            asr_provider=self.settings.speech.asr_provider,
+            asr_languages=self.settings.speech.languages,
+            transcript_replacements=self.settings.speech.transcript_replacements,
         )
         try:
             await session.connect()
@@ -239,7 +258,7 @@ class XiaoZhiManager:
                     "role": "memory",
                     "text": (
                         "Internal Ren memory work. Stay silent. Call ren memory inbox "
-                        "claim now. Extract only durable evidence-backed facts with ren "
+                        "claim with limit eight now. Extract only durable evidence-backed facts with ren "
                         "memory propose, using stable keys. Then call ren memory inbox "
                         "complete for every claimed id, even if nothing should be saved."
                     ),
@@ -290,11 +309,20 @@ class XiaoZhiManager:
         )
 
     async def notify_research_finding(self, finding: dict[str, Any]) -> bool:
-        # Research is completely silent and learned into memory in the background.
-        # Broadcast the event for background logs and UI without interrupting Presence with speech.
+        # Passive research stays silent. A view the user explicitly asked Ren to
+        # form is different: it must close the loop through Presence.
         await self.events.broadcast(
             {"type": "research.finding_logged", "payload": finding}
         )
+        if finding.get("notification_reason") == "opinion-gap":
+            sources = ", ".join(str(value) for value in finding.get("source_urls", [])[:4])
+            return await self._notify_presence_with_retry(
+                "Ren. The evidence mission for an opinion you lacked is complete. "
+                f"Topic: {finding.get('title', '')}. Your new provisional view is: "
+                f"{finding.get('position', '')} Sources: {sources}. Tell the user now, "
+                "clearly separate evidence from inference, cite the sources, state your "
+                "confidence, and make clear that the view can change with better evidence."
+            )
         return True
 
     async def notify_company_result(self, summary: str) -> None:
@@ -364,6 +392,11 @@ class XiaoZhiManager:
         else:
             self._audio_frames_dropped[role] += 1
 
+    def authorize_local_wake(self, role: AgentRole, keyword: str = "Ren") -> None:
+        session = self.sessions.get(role)
+        if session is not None and session.connected:
+            session.authorize_local_wake(keyword)
+
     async def set_listening(
         self, role: AgentRole, listening: bool, *, realtime: bool = False
     ) -> None:
@@ -418,6 +451,16 @@ class XiaoZhiManager:
             "audio_frames_forwarded": self._audio_frames_forwarded[role],
             "audio_frames_dropped": self._audio_frames_dropped[role],
             "stt_messages": session.stt_messages if session else 0,
+            "ignored_stt_messages": session.ignored_stt_messages if session else 0,
+            "wake_word_required": bool(
+                role is AgentRole.PRESENCE
+                and self.settings.xiaozhi.wake_word_required
+            ),
+            "asr_provider": session.asr_provider if session else self.settings.speech.asr_provider,
+            "asr_languages": list(session.asr_languages) if session else list(self.settings.speech.languages),
+            "last_asr_language": session.last_asr_language if session else "",
+            "last_asr_confidence": session.last_asr_confidence if session else None,
+            "last_asr_latency_ms": session.last_asr_latency_ms if session else None,
             "mcp_tool_calls": session.mcp_tool_calls if session else 0,
             "last_tool_name": session.last_tool_name if session else "",
             "desired_connected": self._desired_connected[role],

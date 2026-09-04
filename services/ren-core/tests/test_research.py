@@ -51,3 +51,10 @@ def test_page_cleaning_reports_extractor() -> None:
 async def test_private_research_urls_are_blocked() -> None:
     with pytest.raises(ValueError, match="Local network"):
         await WebResearchService._validate_public_url("http://localhost:8765/health")
+
+
+def test_oversized_public_pages_are_rejected_before_download() -> None:
+    with pytest.raises(ValueError, match="4 MB"):
+        WebResearchService._reject_oversized_content_length(
+            {"content-length": "4000001"}
+        )

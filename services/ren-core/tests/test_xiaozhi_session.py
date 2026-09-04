@@ -18,6 +18,66 @@ class FakeConnection:
         self.sent.append(payload)
 
 
+@pytest.mark.asyncio
+async def test_failed_handshake_closes_connection_and_allows_retry(monkeypatch: Any) -> None:
+    identity = IdentityRecord(
+        role=AgentRole.PRESENCE,
+        device_id="02:00:00:00:00:01",
+        client_id="test-client",
+        serial_number="SN-TEST",
+        hmac_key="test-key",
+        websocket_url="wss://example.invalid/ws",
+        websocket_token="token",
+    )
+
+    class BadHandshakeConnection(FakeConnection):
+        closed = False
+
+        async def recv(self) -> str:
+            return '{"type":"error"}'
+
+        async def close(self) -> None:
+            self.closed = True
+
+    connection = BadHandshakeConnection()
+
+    async def connect(*args: Any, **kwargs: Any) -> BadHandshakeConnection:
+        return connection
+
+    monkeypatch.setattr("ren_core.xiaozhi.session.websockets.connect", connect)
+    session = XiaoZhiSession(
+        AgentRole.PRESENCE, identity, FakeTools(), ignore_json, ignore_audio
+    )
+
+    with pytest.raises(RuntimeError, match="Unexpected XiaoZhi handshake"):
+        await session.connect()
+
+    assert connection.closed is True
+    assert session.connected is False
+    assert session.session_id == ""
+
+
+@pytest.mark.asyncio
+async def test_manager_stop_awaits_and_clears_background_tasks() -> None:
+    manager = object.__new__(XiaoZhiManager)
+    manager._stopping = False
+    manager._internal_presence_turn = True
+    manager._internal_presence_deadline = 10.0
+    manager._desired_connected = {role: True for role in AgentRole}
+    pairing = asyncio.create_task(asyncio.sleep(30))
+    reconnect = asyncio.create_task(asyncio.sleep(30))
+    manager._pairing_tasks = {AgentRole.PRESENCE: pairing}
+    manager._reconnect_tasks = {AgentRole.OPERATOR: reconnect}
+    manager.sessions = {}
+
+    await manager.stop()
+
+    assert pairing.cancelled()
+    assert reconnect.cancelled()
+    assert manager._pairing_tasks == {}
+    assert manager._reconnect_tasks == {}
+
+
 class FakeTools:
     async def configure_capabilities(self, role: AgentRole, capabilities: dict[str, Any]) -> None:
         pass
@@ -39,7 +99,9 @@ async def ignore_audio(role: AgentRole, frame: bytes) -> None:
     pass
 
 
-def make_session() -> tuple[XiaoZhiSession, FakeConnection]:
+def make_session(
+    *, wake_words: tuple[str, ...] = ()
+) -> tuple[XiaoZhiSession, FakeConnection]:
     identity = IdentityRecord(
         role=AgentRole.PRESENCE,
         device_id="02:00:00:00:00:01",
@@ -48,12 +110,104 @@ def make_session() -> tuple[XiaoZhiSession, FakeConnection]:
         hmac_key="test-key",
     )
     session = XiaoZhiSession(
-        AgentRole.PRESENCE, identity, FakeTools(), ignore_json, ignore_audio
+        AgentRole.PRESENCE,
+        identity,
+        FakeTools(),
+        ignore_json,
+        ignore_audio,
+        wake_words=wake_words,
     )
     connection = FakeConnection()
     session.connection = connection  # type: ignore[assignment]
     session.session_id = "test-session"
     return session, connection
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ren, open the project",
+        "Hey Wren please do this",
+        "okay rain, what is running?",
+        "रेन यह खोलो",
+    ],
+)
+def test_wake_word_accepts_configured_asr_variants_as_an_opening_address(
+    text: str,
+) -> None:
+    session, _ = make_session(wake_words=("ren", "wren", "rain", "रेन"))
+
+    assert session._has_wake_word(text)
+
+
+def test_opening_asr_variant_after_filler_is_normalized_to_ren() -> None:
+    session, _ = make_session(wake_words=("ren", "wren", "rain", "रेन"))
+
+    assert session._normalize_transcript("Hey Wren, project kholo") == (
+        "Hey Ren, project kholo"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "background conversation", "it might rain tomorrow", "my friend Ren called"],
+)
+def test_wake_word_rejects_silence_and_background_mentions(text: str) -> None:
+    session, _ = make_session(wake_words=("ren", "wren", "rain", "रेन"))
+
+    assert not session._has_wake_word(text)
+
+
+@pytest.mark.asyncio
+async def test_non_wake_transcript_is_silenced_and_listening_continues() -> None:
+    session, connection = make_session(wake_words=("ren",))
+    await session.start_listening("auto", continuous=True)
+
+    assert not await session._handle_stt({"type": "stt", "text": "background audio"})
+
+    assert session.listening
+    assert not session.speaking
+    assert session.ignored_stt_messages == 1
+    assert session._suppress_response
+    messages = json_messages(connection)
+    assert [message["type"] for message in messages] == ["listen", "abort", "listen"]
+    assert messages[1]["reason"] == "wake_word_not_detected"
+
+
+@pytest.mark.asyncio
+async def test_empty_transcript_never_becomes_a_turn_in_continuous_mode() -> None:
+    session, connection = make_session()
+    await session.start_listening("auto", continuous=True)
+
+    assert not await session._handle_stt({"type": "stt", "text": "   "})
+
+    assert session.listening
+    assert session._suppress_response
+    messages = json_messages(connection)
+    assert [message["type"] for message in messages] == ["listen", "abort", "listen"]
+    assert messages[1]["reason"] == "empty_transcript"
+
+
+@pytest.mark.asyncio
+async def test_wake_transcript_allows_the_response() -> None:
+    session, connection = make_session(wake_words=("ren",))
+    await session.start_listening("auto", continuous=True)
+
+    assert await session._handle_stt({"type": "stt", "text": "Ren, help me"})
+    await session._handle_conversation_event({"type": "tts", "state": "start"})
+
+    assert session.speaking
+    assert not session._suppress_response
+    assert [message["type"] for message in json_messages(connection)] == ["listen"]
+
+
+@pytest.mark.asyncio
+async def test_local_wake_allows_command_when_cloud_asr_omits_the_name() -> None:
+    session, _ = make_session(wake_words=("ren",))
+    await session.start_listening("auto", continuous=True)
+    session.authorize_local_wake("REN")
+
+    assert await session._handle_stt({"type": "stt", "text": "open the project"})
 
 
 def json_messages(connection: FakeConnection) -> list[dict[str, Any]]:

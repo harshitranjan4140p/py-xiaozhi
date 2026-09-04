@@ -4,6 +4,8 @@ import asyncio
 import base64
 import json
 import os
+import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -37,6 +39,7 @@ from .models import (
 from .permissions import PermissionEngine
 from .preferences import PreferenceStore
 from .proactive import ProactiveIntelligenceService
+from .profile import UserProfileService
 from .research import WebResearchService
 from .research_director import ResearchDirector
 from .timers import TimerService
@@ -98,6 +101,7 @@ class RenToolRouter:
         company: Any | None = None,
         agy: Any | None = None,
         ambient: Any | None = None,
+        profile: UserProfileService | None = None,
     ) -> None:
         self.jobs = jobs
         self.memory = memory
@@ -116,18 +120,27 @@ class RenToolRouter:
         self.files = files
         self.company = company
         self.agy = agy
+        self.profile = profile
         self.browser = BrowserController(browser_profile_dir)
         self.research = WebResearchService()
         self.github = GitHubResearchService()
         self.workspace_root = workspace_root or browser_profile_dir.parent / "workspace"
         self.workspace = WorkspaceService(self.workspace_root)
         self._vision: dict[AgentRole, dict[str, str]] = {}
+        self._context_cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+        self._tool_timings: deque[dict[str, Any]] = deque(maxlen=200)
         self._handlers: dict[str, ToolHandler] = {
             "ren.context.query": self._context_query,
+            "ren.runtime.performance": self._runtime_performance,
             "ren.preferences.status": self._preferences_status,
+            "ren.profile.list": self._profile_list,
+            "ren.profile.set": self._profile_set,
+            "ren.profile.remove": self._profile_remove,
+            "ren.speech.diagnostics": self._speech_diagnostics,
             "ren.persona.status": self._persona_status,
             "ren.persona.opinion.query": self._persona_opinion_query,
             "ren.persona.opinion.form": self._persona_opinion_form,
+            "ren.persona.opinion.resolve": self._persona_opinion_resolve,
             "ren.memory.context": self._memory_context,
             "ren.memory.propose": self._memory_propose,
             "ren.memory.history": self._memory_history,
@@ -281,10 +294,16 @@ class RenToolRouter:
     async def list_tools(self, role: AgentRole) -> list[dict[str, Any]]:
         presence = {
             "ren.context.query",
+            "ren.runtime.performance",
             "ren.preferences.status",
+            "ren.profile.list",
+            "ren.profile.set",
+            "ren.profile.remove",
+            "ren.speech.diagnostics",
             "ren.persona.status",
             "ren.persona.opinion.query",
             "ren.persona.opinion.form",
+            "ren.persona.opinion.resolve",
             "ren.memory.context",
             "ren.memory.propose",
             "ren.memory.history",
@@ -351,10 +370,16 @@ class RenToolRouter:
         }
         operator = {
             "ren.context.query",
+            "ren.runtime.performance",
             "ren.preferences.status",
+            "ren.profile.list",
+            "ren.profile.set",
+            "ren.profile.remove",
+            "ren.speech.diagnostics",
             "ren.persona.status",
             "ren.persona.opinion.query",
             "ren.persona.opinion.form",
+            "ren.persona.opinion.resolve",
             "ren.memory.context",
             "ren.memory.propose",
             "ren.memory.history",
@@ -521,6 +546,7 @@ class RenToolRouter:
     async def call_tool(
         self, role: AgentRole, name: str, arguments: dict[str, Any]
     ) -> dict[str, Any]:
+        started = time.perf_counter()
         handler = self._handlers.get(name)
         visible = {tool["name"] for tool in await self.list_tools(role)}
         if handler is None or name not in visible:
@@ -538,6 +564,14 @@ class RenToolRouter:
         except Exception as exc:
             return _result({"error": str(exc)}, error=True)
         finally:
+            self._tool_timings.append(
+                {
+                    "name": name,
+                    "role": role.value,
+                    "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
+                    "at": datetime.now().astimezone().isoformat(),
+                }
+            )
             if heartbeat is not None:
                 heartbeat.cancel()
                 await asyncio.gather(heartbeat, return_exceptions=True)
@@ -548,8 +582,35 @@ class RenToolRouter:
             await asyncio.sleep(20)
             await self.jobs.heartbeat_operator(tool_name)
 
+    async def suspend(self) -> None:
+        """Release resumable UI resources while keeping service clients usable."""
+
+        await self.browser.close()
+
     async def close(self) -> None:
-        await asyncio.gather(self.browser.close(), self.github.close())
+        await asyncio.gather(self.suspend(), self.github.close())
+
+    async def prefetch_context(self, role: AgentRole, query: str) -> None:
+        """Warm the local context packet as soon as XiaoShi emits final STT."""
+        if role is not AgentRole.PRESENCE or len(query.strip()) < 2:
+            return
+        try:
+            await self._context_query(role, {"query": query, "source": "auto", "limit": 8})
+        except Exception:
+            return
+
+    async def normalize_transcript(
+        self, role: AgentRole, text: str
+    ) -> tuple[str, list[str]]:
+        if role is not AgentRole.PRESENCE or self.profile is None:
+            return text, []
+        return await self.profile.normalize_transcript(text)
+
+    async def record_speech_metric(
+        self, role: AgentRole, metric: dict[str, Any]
+    ) -> None:
+        if role is AgentRole.PRESENCE and self.profile is not None:
+            await self.profile.record_speech_metric(metric)
 
     async def _context_query(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
         """Scout-style bounded context provider over durable local sources."""
@@ -559,15 +620,44 @@ class RenToolRouter:
         if source not in {"auto", "memory", "work", "desktop", "research", "persona", "system"}:
             raise ValueError("source must be auto, memory, work, desktop, research, persona, or system")
         limit = max(1, min(int(args.get("limit", 8)), 16))
+        max_chars = int(args.get("max_chars", 12000))
+        cache_key = (role.value, query.casefold(), source, limit, max_chars)
+        cached = self._context_cache.get(cache_key)
+        now = time.monotonic()
+        if cached is not None and now - cached[0] <= 4.0:
+            return {
+                **cached[1],
+                "cache_hit": True,
+                "context_age_ms": round((now - cached[0]) * 1000, 2),
+            }
+        started = time.perf_counter()
         providers: dict[str, Any] = {}
+        pending: dict[str, Awaitable[Any]] = {}
         if source in {"auto", "memory"}:
-            providers["memory"] = await self.memory.context(
+            pending["memory"] = self.memory.context(
                 query,
                 limit=limit,
-                max_chars=int(args.get("max_chars", 12000)),
+                max_chars=max_chars,
             )
+        if source in {"auto", "memory"} and self.profile is not None:
+            pending["user_profile"] = self.profile.list()
         if source in {"auto", "work"}:
-            jobs = await self.jobs.list(limit=50)
+            pending["work_jobs"] = self.jobs.list(limit=50)
+        if source in {"auto", "research"} and self.research_director is not None:
+            pending["research"] = self.research_director.context(
+                query, limit=max(2, min(limit, 8))
+            )
+        if source in {"auto", "persona"} and self.persona is not None:
+            pending["persona"] = self.persona.persona_block(self.memory, query=query)
+        resolved = dict(
+            zip(pending, await asyncio.gather(*pending.values()), strict=True)
+        )
+        if "memory" in resolved:
+            providers["memory"] = resolved["memory"]
+        if "user_profile" in resolved:
+            providers["user_profile"] = resolved["user_profile"]
+        if "work_jobs" in resolved:
+            jobs = resolved["work_jobs"]
             terms = {
                 token.casefold()
                 for token in query.split()
@@ -621,19 +711,17 @@ class RenToolRouter:
                 }
             )
             if hasattr(self, "ambient") and self.ambient is not None:
-                providers["desktop"]["ambient_scene"] = self.ambient.latest_scene()
+                providers["desktop"]["awareness"] = self.ambient.latest_scene()
         if source in {"auto", "system"}:
             if hasattr(self, "proactive") and self.proactive is not None:
                 providers["system"] = getattr(self.proactive, "_last_system_snapshot", {})
-        if source in {"auto", "research"} and self.research_director is not None:
-            providers["research"] = await self.research_director.context(
-                query, limit=max(2, min(limit, 8))
-            )
-        if source in {"auto", "persona"} and self.persona is not None:
-            providers["persona"] = await self.persona.persona_block(self.memory, query=query)
-        return {
+        if "research" in resolved:
+            providers["research"] = resolved["research"]
+        if "persona" in resolved:
+            providers["persona"] = resolved["persona"]
+        packet = {
             "query": query,
-            "provider_model": "bounded-local-context-v2",
+            "provider_model": "bounded-local-context-v3",
             "providers": providers,
             "instructions": (
                 "Use only relevant items; distinguish stored facts, job state, and volatile "
@@ -642,6 +730,35 @@ class RenToolRouter:
                 "Ren's own durable opinions and current local mood; use it to stay "
                 "consistent and honest, not to overstate or announce mood unprompted."
             ),
+            "cache_hit": False,
+            "build_ms": round((time.perf_counter() - started) * 1000, 2),
+        }
+        self._context_cache[cache_key] = (time.monotonic(), packet)
+        if len(self._context_cache) > 64:
+            oldest = min(self._context_cache, key=lambda key: self._context_cache[key][0])
+            self._context_cache.pop(oldest, None)
+        return packet
+
+    async def _runtime_performance(
+        self, role: AgentRole, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        samples = list(self._tool_timings)
+        elapsed = sorted(float(item["elapsed_ms"]) for item in samples)
+
+        def percentile(fraction: float) -> float | None:
+            if not elapsed:
+                return None
+            return elapsed[min(len(elapsed) - 1, int((len(elapsed) - 1) * fraction))]
+
+        return {
+            "sample_count": len(samples),
+            "tool_latency_ms": {
+                "p50": percentile(0.50),
+                "p95": percentile(0.95),
+                "max": max(elapsed) if elapsed else None,
+            },
+            "context_cache_entries": len(self._context_cache),
+            "recent": samples[-20:],
         }
 
     async def _preferences_status(
@@ -657,6 +774,32 @@ class RenToolRouter:
                 }
             }
         return self.preferences.status()
+
+    def _require_profile(self) -> UserProfileService:
+        if self.profile is None:
+            raise RuntimeError("Structured user profile is unavailable")
+        return self.profile
+
+    async def _profile_list(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        return await self._require_profile().list(str(args.get("category", "")))
+
+    async def _profile_set(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        return await self._require_profile().set(
+            str(args["category"]), str(args["key"]), str(args["value"]),
+            aliases=[str(value) for value in args.get("aliases", [])],
+            actor=role.value, source="explicit-user-via-voice",
+            confirmed=bool(args.get("confirmed", False)),
+            expires_at=str(args.get("expires_at") or "") or None,
+        )
+
+    async def _profile_remove(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        removed = await self._require_profile().remove(
+            str(args["category"]), str(args["key"]), actor=role.value
+        )
+        return {"removed": removed}
+
+    async def _speech_diagnostics(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        return await self._require_profile().speech_diagnostics()
 
     async def _persona_status(
         self, role: AgentRole, args: dict[str, Any]
@@ -693,6 +836,53 @@ class RenToolRouter:
             actor=role.value,
         )
         return result
+
+    async def _persona_opinion_resolve(
+        self, role: AgentRole, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        if self.persona is None:
+            return {"error": "Persona service is unavailable"}
+        query = " ".join(str(args["query"]).split())[:500]
+        coverage = await self.persona.opinion_coverage(self.memory, query)
+        if coverage["covered"]:
+            return {"state": "existing", **coverage}
+        if self.research_director is None:
+            return {"state": "unavailable", "query": query, "reason": "Research director is unavailable"}
+
+        terms = {value.casefold() for value in query.split() if len(value) >= 3}
+        findings = await self.research_director.latest(query=query, limit=5)
+        for finding in findings:
+            haystack = " ".join(
+                [str(finding.get(key, "")) for key in ("title", "summary", "position")]
+                + [str(value) for value in finding.get("tags", [])]
+            ).casefold()
+            if terms and not any(term in haystack for term in terms):
+                continue
+            if not str(finding.get("position", "")).strip():
+                continue
+            digest = str(finding["id"]).replace("-", "")[:16]
+            opinion = await self.persona.record_opinion(
+                self.memory,
+                key=f"persona.opinion.researched.{digest}",
+                title=str(finding["title"]),
+                content=str(finding["position"]),
+                evidence=[
+                    *[str(value) for value in finding.get("evidence", [])],
+                    *[str(value) for value in finding.get("source_urls", [])],
+                ],
+                actor="research",
+                confidence=float(finding.get("opinion_confidence", 0.5)),
+            )
+            return {"state": "formed", "query": query, "opinion": opinion, "finding": finding}
+        queued = await self.research_director.request_opinion(query, actor=role.value)
+        if queued.get("disabled"):
+            return {"state": "unavailable", "query": query, **queued}
+        return {
+            "state": "researching",
+            "query": query,
+            "message": "Ren does not yet have a supported view. A source-backed opinion mission is queued; do not invent a stance.",
+            **queued,
+        }
 
     async def _memory_context(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
         return await self.memory.context(
@@ -822,7 +1012,7 @@ class RenToolRouter:
     async def _memory_inbox_claim(
         self, role: AgentRole, args: dict[str, Any]
     ) -> dict[str, Any]:
-        return await self._require_curator().claim(limit=int(args.get("limit", 4)))
+        return await self._require_curator().claim(limit=int(args.get("limit", 8)))
 
     async def _memory_inbox_complete(
         self, role: AgentRole, args: dict[str, Any]
@@ -1809,9 +1999,15 @@ class RenToolRouter:
         schemas = [
             _tool("ren.context.query", "Query a bounded local context packet. Auto combines structured memory, durable active/recent work, volatile recent desktop activity, research findings, and Ren's own persona block (durable opinions plus current local mood). Use this before answering about prior decisions, projects, unfinished work, opinions, or what is happening on the PC.", {"query": string, "source": {"type": "string", "enum": ["auto", "memory", "work", "desktop", "research", "persona"], "default": "auto"}, "limit": {"type": "integer", "minimum": 1, "maximum": 16}, "max_chars": {"type": "integer", "minimum": 2000, "maximum": 30000}}, ["query"]),
             _tool("ren.preferences.status", "Read the user's local adult-conversation preference. Adult mode never changes tool permissions.", {}),
+            _tool("ren.profile.list", "Read the explicit structured user profile by category. It never includes raw audio, screenshots, or inferred background speech.", {"category": {"type": "string", "enum": ["", "profile", "vocabulary", "preferences", "projects", "routines", "boundaries"], "default": ""}}),
+            _tool("ren.profile.set", "Create or correct one explicitly confirmed structured user fact. Vocabulary entries may include ASR aliases that are normalized on future turns.", {"category": {"type": "string", "enum": ["profile", "vocabulary", "preferences", "projects", "routines", "boundaries"]}, "key": string, "value": string, "aliases": {"type": "array", "items": string, "maxItems": 64}, "confirmed": {"type": "boolean", "default": False}, "expires_at": string}, ["category", "key", "value", "confirmed"]),
+            _tool("ren.profile.remove", "Remove one exact structured user-profile entry after an explicit user request.", {"category": {"type": "string", "enum": ["profile", "vocabulary", "preferences", "projects", "routines", "boundaries"]}, "key": string}, ["category", "key"]),
+            _tool("ren.speech.diagnostics", "Read aggregate wake/ASR quality metrics by language without returning transcripts or raw audio.", {}),
             _tool("ren.persona.status", "Read Ren's current persona overview: dynamic mood vector (valence, energy, label), circadian phase, total opinion counts, and sample active stances.", {}),
             _tool("ren.persona.opinion.query", "Search or list Ren's opinions and stances on specific topics or keywords.", {"query": string, "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8}}),
             _tool("ren.persona.opinion.form", "Formulate or reinforce a durable Ren opinion under a persona.opinion.* slot with clear reasoning and evidence.", {"key": string, "title": string, "content": string, "evidence": {"type": "array", "items": string}}, ["key", "title", "content"]),
+            _tool("ren.persona.opinion.resolve", "Resolve Ren's view on a topic. Returns an existing durable stance, adopts a matching cited Research finding, or queues a dedicated public-web research mission when no supported opinion exists.", {"query": string}, ["query"]),
+            _tool("ren.runtime.performance", "Read measured local tool latency percentiles, recent calls, and context-cache health.", {}),
             _tool("ren.memory.context", "Recall a bounded, ranked packet from profile, knowledge, episode, procedure, and commitment views across short, medium, and long retention.", {"query": string, "limit": {"type": "integer", "minimum": 1, "maximum": 12}, "max_chars": {"type": "integer", "minimum": 2000, "maximum": 30000}}, ["query"]),
             _tool("ren.memory.propose", "Save or reinforce a justified structured memory. Give stable facts a subject and memory_key; a new value in the same slot safely supersedes the old version without deletion.", {"kind": {"type": "string", "enum": [kind.value for kind in MemoryKind]}, "tier": {"type": "string", "enum": [tier.value for tier in MemoryTier]}, "title": string, "content": string, "subject": string, "memory_key": string, "replaces_memory_id": string, "evidence": {"type": "array", "items": string}, "source_urls": {"type": "array", "items": string}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}, "importance": {"type": "number", "minimum": 0, "maximum": 1}, "sensitivity": {"type": "integer", "minimum": 0, "maximum": 3}, "tags": {"type": "array", "items": string}, "confirmed": {"type": "boolean"}}, ["kind", "title", "content"]),
             _tool("ren.memory.history", "Inspect the append-only revisions and supersession lineage for one memory.", {"memory_id": string}, ["memory_id"]),
@@ -1823,7 +2019,7 @@ class RenToolRouter:
             _tool("ren.memory.promote", "Promote a confirmed memory to a longer retention tier without deleting its history.", {"memory_id": string, "target_tier": {"type": "string", "enum": ["medium", "long"]}, "reason": string}, ["memory_id", "target_tier"]),
             _tool("ren.memory.consolidate", "Conservatively consolidate duplicate short/medium memories and promote repeatedly useful records. Confirmed long-term memories are protected.", {"dry_run": {"type": "boolean", "default": False}, "session_id": string}),
             _tool("ren.memory.forget", "Soft-forget a memory. Autonomous calls cannot remove confirmed long-term records; set user_requested only for an explicit user instruction.", {"memory_id": string, "reason": string, "user_requested": {"type": "boolean", "default": False}}, ["memory_id"]),
-            _tool("ren.memory.inbox.claim", "Claim a durable batch of newly captured Presence exchanges or Operator outcomes for silent curation. Repeated calls return the same unfinished claim.", {"limit": {"type": "integer", "minimum": 1, "maximum": 8, "default": 4}}),
+            _tool("ren.memory.inbox.claim", "Claim a durable batch of newly captured Presence exchanges or Operator outcomes for silent curation. Repeated calls return the same unfinished claim.", {"limit": {"type": "integer", "minimum": 1, "maximum": 8, "default": 8}}),
             _tool("ren.memory.inbox.complete", "Acknowledge every claimed inbox item after extracting any justified structured memories. Completion is required even when no durable fact was found.", {"inbox_ids": {"type": "array", "items": string, "minItems": 1, "maxItems": 8}, "note": string}, ["inbox_ids"]),
             _tool("ren.memory.inbox.fail", "Return claimed inbox items for retry, or quarantine them after three failed attempts.", {"inbox_ids": {"type": "array", "items": string, "minItems": 1, "maxItems": 8}, "error": string}, ["inbox_ids", "error"]),
             _tool("ren.memory.inbox.status", "Inspect durable Memory-agent queue health and the generated briefing path.", {}),

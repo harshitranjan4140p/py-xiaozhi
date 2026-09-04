@@ -416,7 +416,7 @@ async def test_context_provider_combines_memory_and_durable_work(tmp_path: Path)
         {"query": "Aurora memory", "source": "auto", "limit": 6},
     )
     payload = json.loads(response["content"][0]["text"])
-    assert payload["provider_model"] == "bounded-local-context-v2"
+    assert payload["provider_model"] == "bounded-local-context-v3"
     assert payload["providers"]["desktop"]["volatile"] is True
     assert payload["providers"]["memory"]["memories"][0]["memory_key"] == "projects.aurora.stack"
     assert payload["providers"]["work"]["items"][0]["id"] == job.id

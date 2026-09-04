@@ -5,6 +5,7 @@ public enum MouthViseme
     Neutral,
     Closed,
     Ee,
+    Fv,
     Ah,
     Oh,
     Oo,
@@ -40,6 +41,9 @@ public sealed class PlaybackVisemeAnalyzer
     private double _openness;
     private double _width = 1;
     private double _pucker;
+    private double _noiseFloor = 0.0025;
+    private double _speechPeak = 0.040;
+    private double _previousRms;
 
     public PlaybackVisemeEventArgs Analyze(ReadOnlySpan<short> samples, int sampleRate)
     {
@@ -62,12 +66,22 @@ public sealed class PlaybackVisemeAnalyzer
         // 0.14 span classified most audible frames as "closed", so the mouth
         // changed expression but barely opened. Calibrate to the PCM actually
         // rendered by WaveOut while retaining a firm silence gate.
-        var intensity = Math.Clamp((rms - 0.0035) / 0.060, 0, 1);
-        if (rms < 0.006)
+        var frameSeconds = samples.Length / (double)Math.Max(1, sampleRate);
+        if (rms < Math.Max(0.004, _noiseFloor * 1.8))
+            _noiseFloor = Damp(_noiseFloor, rms, 2.4, frameSeconds);
+        else
+            _speechPeak = Damp(_speechPeak, Math.Max(rms, 0.018), 1.8, frameSeconds);
+        _speechPeak = Math.Clamp(_speechPeak, 0.018, 0.16);
+        var gate = Math.Max(0.0042, _noiseFloor * 2.05);
+        var intensity = Math.Clamp((rms - gate) / Math.Max(0.014, _speechPeak - gate), 0, 1);
+        if (rms < gate)
+        {
+            _previousRms = rms;
             return CreateFrame(
                 MouthViseme.Neutral,
                 0,
-                samples.Length / (double)Math.Max(1, sampleRate));
+                frameSeconds);
+        }
 
         var low = SpectralEnergy(samples, sampleRate, 220, 420, 620);
         var mid = SpectralEnergy(samples, sampleRate, 900, 1250, 1550);
@@ -79,8 +93,10 @@ public sealed class PlaybackVisemeAnalyzer
         var crossingRate = zeroCrossings / (double)samples.Length;
 
         MouthViseme detected;
-        if (intensity < 0.07)
+        if (_previousRms > gate * 2.4 && rms < _previousRms * 0.34)
             detected = MouthViseme.Closed;
+        else if ((high > 0.46 || crossingRate > 0.24) && intensity < 0.52)
+            detected = MouthViseme.Fv;
         else if (high > 0.38 || crossingRate > 0.20)
             detected = MouthViseme.Ee;
         else if (low > 0.57 && crossingRate < 0.10)
@@ -91,10 +107,11 @@ public sealed class PlaybackVisemeAnalyzer
             detected = MouthViseme.Ah;
         else
             detected = MouthViseme.Ah;
+        _previousRms = rms;
         return CreateFrame(
             detected,
             intensity,
-            samples.Length / (double)Math.Max(1, sampleRate));
+            frameSeconds);
     }
 
     public PlaybackVisemeEventArgs Reset()
@@ -105,6 +122,9 @@ public sealed class PlaybackVisemeAnalyzer
         _openness = 0;
         _width = 1;
         _pucker = 0;
+        _noiseFloor = 0.0025;
+        _speechPeak = 0.040;
+        _previousRms = 0;
         return new PlaybackVisemeEventArgs(MouthViseme.Neutral, 0, 0, 1, 0);
     }
 
@@ -120,7 +140,8 @@ public sealed class PlaybackVisemeAnalyzer
             _candidate = detected;
             _candidateFrames = 1;
         }
-        if (detected == MouthViseme.Neutral || _candidateFrames >= 2)
+        if (detected is MouthViseme.Neutral or MouthViseme.Closed
+            || intensity >= 0.46 || _candidateFrames >= 2)
             _current = detected;
 
         var (profileOpen, profileWidth, profilePucker) = MouthProfile(_current);
@@ -131,6 +152,7 @@ public sealed class PlaybackVisemeAnalyzer
             MouthViseme.Neutral => 0,
             MouthViseme.Closed => voiced * 0.045,
             MouthViseme.Ee => voiced * 0.22,
+            MouthViseme.Fv => voiced * 0.12,
             MouthViseme.Oo => voiced * 0.39,
             MouthViseme.Oh => voiced * 0.58,
             _ => voiced * 0.70,
@@ -149,10 +171,10 @@ public sealed class PlaybackVisemeAnalyzer
         _openness = Damp(
             _openness,
             targetOpen,
-            targetOpen > _openness ? 30 : 19,
+            targetOpen > _openness ? 48 : 26,
             delta);
-        _width = Damp(_width, targetWidth, 22, delta);
-        _pucker = Damp(_pucker, targetPucker, 20, delta);
+        _width = Damp(_width, targetWidth, 30, delta);
+        _pucker = Damp(_pucker, targetPucker, 28, delta);
         return new PlaybackVisemeEventArgs(
             _current,
             intensity,
@@ -166,6 +188,7 @@ public sealed class PlaybackVisemeAnalyzer
         {
             MouthViseme.Closed => (0.02, 0.96, 0.04),
             MouthViseme.Ee => (0.20, 1.12, 0.00),
+            MouthViseme.Fv => (0.10, 0.98, 0.05),
             MouthViseme.Ah => (0.88, 1.00, 0.00),
             MouthViseme.Oh => (0.72, 0.82, 0.38),
             MouthViseme.Oo => (0.36, 0.70, 0.82),

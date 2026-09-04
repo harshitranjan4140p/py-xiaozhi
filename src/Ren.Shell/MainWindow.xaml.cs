@@ -178,6 +178,18 @@ public partial class MainWindow : Window
         }
     }
 
+    private async Task HandleVoiceHotkeyAsync()
+    {
+        if (_voiceWanted && _listening && _audio.Running
+            && !_presenceSpeaking && _audio.Status.WakeGateEnabled)
+        {
+            _audio.AuthorizeNextUtterance();
+            ShowBubble("Listening for one request.", 2);
+            return;
+        }
+        await ToggleListeningAsync();
+    }
+
     public async Task ApplyAudioDevicesAsync(string inputName, string outputName)
     {
         await _voiceLock.WaitAsync();
@@ -734,7 +746,7 @@ public partial class MainWindow : Window
         if (message == wmHotkey && wParam.ToInt32() == NativeMethods.HotkeyId)
         {
             handled = true;
-            _ = ToggleListeningAsync();
+            _ = HandleVoiceHotkeyAsync();
         }
         else if (message == wmHotkey && wParam.ToInt32() == NativeMethods.VisibilityHotkeyId)
         {
@@ -878,6 +890,11 @@ public partial class MainWindow : Window
         }
 
         var blink = Math.Max(UpdateBlink(time), expressionSquint);
+        if (_listening && !_presenceSpeaking)
+        {
+            browLift += 0.06;
+            headTiltTarget += Math.Sin(time * 0.72) * 0.10;
+        }
         _portraitMesh?.Update(
             time,
             _cursorEyeX,
@@ -887,7 +904,10 @@ public partial class MainWindow : Window
             browPinch,
             1.0,
             headTiltTarget,
-            _presenceSpeaking);
+            _presenceSpeaking,
+            _listening,
+            _mouthOpenness,
+            _visemeIntensity);
 
         ViewerLeftCheek.Opacity = Damp(ViewerLeftCheek.Opacity, cheekTarget, 10, delta);
         ViewerRightCheek.Opacity = Damp(ViewerRightCheek.Opacity, cheekTarget, 10, delta);
@@ -895,7 +915,7 @@ public partial class MainWindow : Window
         PortraitEmotionScale.ScaleX = Damp(PortraitEmotionScale.ScaleX, emotionScaleX, 9, delta);
         PortraitEmotionScale.ScaleY = Damp(PortraitEmotionScale.ScaleY, emotionScaleY, 9, delta);
         var speechBob = _presenceSpeaking
-            ? Math.Sin(time * 5.1) * (0.35 + _visemeIntensity * 0.75)
+            ? Math.Sin(time * 6.2) * (0.16 + _visemeIntensity * 0.56)
             : 0;
         PortraitAttentionShift.X = Damp(
             PortraitAttentionShift.X,
@@ -920,8 +940,8 @@ public partial class MainWindow : Window
             puckerTarget = _mouthPucker;
         }
 
-        var mouthSpeed = _presenceSpeaking ? 20 : 12;
-        var openingPixels = Math.Clamp(openTarget, 0, 1) * 9.0;
+        var mouthSpeed = _presenceSpeaking ? 32 : 14;
+        var openingPixels = Math.Clamp(openTarget, 0, 1) * 14.5;
         MouthUpperShift.Y = Damp(MouthUpperShift.Y, -openingPixels * 0.36, mouthSpeed, delta);
         MouthLowerShift.Y = Damp(MouthLowerShift.Y, openingPixels * 0.64, mouthSpeed, delta);
         MouthShapeScale.ScaleX = Damp(
@@ -949,7 +969,7 @@ public partial class MainWindow : Window
             Math.Clamp((openTarget - 0.035) * 2.7, 0, 0.96),
             mouthSpeed,
             delta);
-        var teethTarget = desiredMouth == MouthViseme.Ee
+        var teethTarget = desiredMouth is MouthViseme.Ee or MouthViseme.Fv
             ? Math.Clamp(openTarget * 1.8, 0, 0.58)
             : Math.Clamp((widthTarget - 0.96) * openTarget * 3.2, 0, 0.28);
         var tongueTarget = desiredMouth is MouthViseme.Ah or MouthViseme.Oh
@@ -1022,6 +1042,7 @@ public partial class MainWindow : Window
         {
             MouthViseme.Closed => (0.02, 0.96, 0.04),
             MouthViseme.Ee => (0.20, 1.12, 0.00),
+            MouthViseme.Fv => (0.10, 0.98, 0.05),
             MouthViseme.Ah => (0.88, 1.00, 0.00),
             MouthViseme.Oh => (0.72, 0.82, 0.38),
             MouthViseme.Oo => (0.36, 0.70, 0.82),

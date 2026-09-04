@@ -258,10 +258,27 @@ public partial class ControlPanelWindow : Window
             ? "Echo cancellation: active; natural interruption available"
             : "Echo cancellation: unavailable; hotkey interruption required";
         AudioCounters.Text = $"Opus frames — captured {status.FramesCaptured}, sent {status.FramesSent}, received {status.FramesReceived}";
+        if (status.WakeGateEnabled)
+        {
+            AudioCounters.Text += status.WakeDetectorReady
+                ? $" | Wake ready — {(status.WakeActive ? "open" : "private idle")}, detections {status.WakeDetections}, held {status.WakeFramesHeld}"
+                : $" | Wake unavailable — {status.WakeError}";
+        }
         _agents.TryGetValue("presence", out var presence);
         CloudAudioCounters.Text = presence is null
             ? "XiaoZhi forwarding — waiting for Presence status"
-            : $"XiaoZhi forwarding — received {presence.AudioFramesReceived}, forwarded {presence.AudioFramesForwarded}, dropped {presence.AudioFramesDropped}";
+            : $"XiaoZhi forwarding — received {presence.AudioFramesReceived}, forwarded {presence.AudioFramesForwarded}, dropped {presence.AudioFramesDropped}"
+              + $" | Wake-filtered transcripts {presence.IgnoredSttMessages}"
+              + $" | ASR {presence.AsrProvider} [{string.Join(", ", presence.AsrLanguages ?? [])}]"
+              + (string.IsNullOrWhiteSpace(presence.LastAsrLanguage)
+                  ? ""
+                  : $" | Last {presence.LastAsrLanguage}"
+                    + (presence.LastAsrConfidence is null
+                        ? ""
+                        : $" {presence.LastAsrConfidence:P0}")
+                    + (presence.LastAsrLatencyMs is null
+                        ? ""
+                        : $" in {presence.LastAsrLatencyMs:F0} ms"));
         AudioError.Text = status.LastError;
         AudioError.Visibility = string.IsNullOrWhiteSpace(status.LastError)
             ? Visibility.Collapsed

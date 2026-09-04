@@ -23,6 +23,7 @@ from .proactive import ProactiveIntelligenceService
 
 ResearchDispatch = Callable[[], Awaitable[bool]]
 ResearchNotify = Callable[[dict[str, Any]], Awaitable[bool]]
+OpinionRecorder = Callable[[dict[str, Any]], Awaitable[None]]
 
 
 class ResearchDirector:
@@ -56,6 +57,7 @@ class ResearchDirector:
         self.curator = curator
         self._dispatch: ResearchDispatch | None = None
         self._notifier: ResearchNotify | None = None
+        self._opinion_recorder: OpinionRecorder | None = None
         self._wake = asyncio.Event()
         self._lock = asyncio.Lock()
         self._worker: asyncio.Task[None] | None = None
@@ -68,6 +70,9 @@ class ResearchDirector:
 
     def set_notifier(self, callback: ResearchNotify) -> None:
         self._notifier = callback
+
+    def set_opinion_recorder(self, callback: OpinionRecorder) -> None:
+        self._opinion_recorder = callback
 
     def wake(self) -> None:
         self._wake.set()
@@ -176,6 +181,66 @@ class ResearchDirector:
             await self.db.audit(actor, "research.topic_removed", topic_id, {})
             await self.refresh_briefing()
         return bool(changed)
+
+    async def request_opinion(
+        self, query: str, *, actor: str = "presence"
+    ) -> dict[str, Any]:
+        """Queue one private, source-backed mission for an uncovered opinion."""
+        clean_query = " ".join(query.split())[:1000]
+        if len(clean_query) < 3:
+            raise ValueError("An opinion topic must contain at least three characters")
+        if not self.settings.enabled:
+            return {
+                "queued": False,
+                "deduplicated": False,
+                "disabled": True,
+                "reason": "Research is disabled in Ren settings",
+            }
+        existing = await self.db.fetch_one(
+            """
+            SELECT * FROM research_missions
+            WHERE query=? COLLATE NOCASE AND reason='opinion-gap'
+              AND state IN ('pending','notified','claimed')
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (clean_query,),
+        )
+        if existing is not None:
+            return {"queued": False, "deduplicated": True, "mission": self._mission_from_row(existing)}
+
+        now = datetime.now(UTC).isoformat()
+        topic = await self.db.fetch_one(
+            "SELECT * FROM research_topics WHERE query=? COLLATE NOCASE",
+            (clean_query,),
+        )
+        if topic is None:
+            topic_id = str(uuid4())
+            await self.db.execute(
+                """
+                INSERT INTO research_topics(
+                    id, name, query, priority, cadence_minutes, enabled,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, 100, 10080, 0, ?, ?)
+                """,
+                (topic_id, f"Opinion: {clean_query}"[:160], clean_query, now, now),
+            )
+        else:
+            topic_id = str(topic["id"])
+        mission_id = str(uuid4())
+        await self.db.execute(
+            """
+            INSERT INTO research_missions(
+                id, topic_id, query, reason, state, created_at, updated_at
+            ) VALUES (?, ?, ?, 'opinion-gap', 'pending', ?, ?)
+            """,
+            (mission_id, topic_id, clean_query, now, now),
+        )
+        await self.db.audit(actor, "research.opinion_requested", mission_id, {"query": clean_query})
+        await self.events.broadcast(
+            {"type": "research.mission", "payload": {"id": mission_id, "topic_id": topic_id, "state": "pending", "reason": "opinion-gap"}}
+        )
+        self._wake.set()
+        return {"queued": True, "deduplicated": False, "mission": await self._get_mission(mission_id)}
 
     async def list_topics(self, *, include_disabled: bool = False) -> list[dict[str, Any]]:
         where = "" if include_disabled else "WHERE enabled=1"
@@ -477,6 +542,16 @@ class ResearchDirector:
             )
         if inserted:
             await self.events.broadcast({"type": "research.finding", "payload": finding})
+            if mission["reason"] == "opinion-gap" and self._opinion_recorder is not None:
+                try:
+                    await self._opinion_recorder(finding)
+                except Exception as exc:
+                    await self.db.audit(
+                        "research-director",
+                        "research.opinion_promotion_failed",
+                        finding["id"],
+                        {"error": str(exc)},
+                    )
             try:
                 content_parts = [
                     f"Summary: {clean_summary}",
@@ -549,11 +624,21 @@ class ResearchDirector:
                         dedup_key=f"research:{dedup_key}",
                     )
                 )
-                await self._maybe_notify(finding)
             except Exception as exc:
                 await self.db.audit(
                     "research-director",
                     "research.optional_delivery_failed",
+                    finding["id"],
+                    {"error": str(exc)},
+                )
+            try:
+                await self._maybe_notify(
+                    finding, force=mission["reason"] == "opinion-gap"
+                )
+            except Exception as exc:
+                await self.db.audit(
+                    "research-director",
+                    "research.notification_delivery_failed",
                     finding["id"],
                     {"error": str(exc)},
                 )
@@ -836,7 +921,10 @@ class ResearchDirector:
             if unresolved is not None:
                 continue
             pending = await self.db.fetch_one(
-                "SELECT * FROM research_missions WHERE state='pending' AND attempts<? ORDER BY created_at ASC LIMIT 1",
+                """SELECT * FROM research_missions
+                   WHERE state='pending' AND attempts<?
+                   ORDER BY CASE reason WHEN 'opinion-gap' THEN 0 ELSE 1 END,
+                            created_at ASC LIMIT 1""",
                 (self.MAX_ATTEMPTS,),
             )
             if pending is None:
@@ -844,7 +932,10 @@ class ResearchDirector:
                     await self._wait_for_handoff()
                 await self.schedule_due()
                 pending = await self.db.fetch_one(
-                    "SELECT * FROM research_missions WHERE state='pending' AND attempts<? ORDER BY created_at ASC LIMIT 1",
+                    """SELECT * FROM research_missions
+                       WHERE state='pending' AND attempts<?
+                       ORDER BY CASE reason WHEN 'opinion-gap' THEN 0 ELSE 1 END,
+                                created_at ASC LIMIT 1""",
                     (self.MAX_ATTEMPTS,),
                 )
             if pending is None:
@@ -921,14 +1012,14 @@ class ResearchDirector:
             self._wake.set()
         return changed
 
-    async def _maybe_notify(self, finding: dict[str, Any]) -> None:
+    async def _maybe_notify(self, finding: dict[str, Any], *, force: bool = False) -> None:
         if (
             self._notifier is None
-            or float(finding["interest_score"]) < self.settings.notification_threshold
-            or self._is_quiet_hour()
+            or (not force and float(finding["interest_score"]) < self.settings.notification_threshold)
+            or (not force and self._is_quiet_hour())
         ):
             return
-        if self.settings.daily_notification_limit > 0:
+        if not force and self.settings.daily_notification_limit > 0:
             local_now = datetime.now(self.timezone)
             local_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
             cutoff = local_start.astimezone(UTC).isoformat()
@@ -939,7 +1030,12 @@ class ResearchDirector:
             if int((row or {}).get("count", 0)) >= self.settings.daily_notification_limit:
                 return
         try:
-            delivered = await self._notifier(finding)
+            notification = (
+                {**finding, "notification_reason": "opinion-gap"}
+                if force
+                else finding
+            )
+            delivered = await self._notifier(notification)
         except Exception as exc:
             await self.db.audit(
                 "research-director",

@@ -563,6 +563,23 @@ class PersonaService:
             for record in records
         ]
 
+    async def opinion_coverage(self, memory: Any, query: str) -> dict[str, Any]:
+        """Report whether Ren already has a topic-specific, durable stance.
+
+        This intentionally does not supplement with general seed opinions: it is
+        the guard that prevents a plausible-sounding unrelated preference from
+        being presented as an informed view of a new subject.
+        """
+        clean_query = " ".join(query.split())[:500]
+        if len(clean_query) < 3:
+            return {"query": clean_query, "covered": False, "opinions": []}
+        opinions = await self.search_opinions(memory, query=clean_query, limit=4)
+        return {
+            "query": clean_query,
+            "covered": bool(opinions),
+            "opinions": opinions,
+        }
+
     async def record_opinion(
         self,
         memory: Any,
@@ -571,6 +588,7 @@ class PersonaService:
         content: str,
         evidence: list[str] | None = None,
         actor: str = "presence",
+        confidence: float = 0.90,
     ) -> dict[str, Any]:
         """Formulate or update a durable opinion under a persona.opinion.* slot."""
         clean_key = key.strip().lower()
@@ -584,7 +602,7 @@ class PersonaService:
                 title=title.strip(),
                 content=content.strip(),
                 source=f"opinion:{actor}",
-                confidence=0.90,
+                confidence=max(0.05, min(float(confidence), 1.0)),
                 importance=0.80,
                 tags=[PERSONA_OPINION_TAG],
                 confirmed=True,
@@ -599,6 +617,7 @@ class PersonaService:
             "key": clean_key,
             "title": record.title,
             "content": record.content,
+            "confidence": record.confidence,
             "action": "saved",
         }
 
@@ -611,6 +630,16 @@ class PersonaService:
         return {
             "mood": mood,
             "total_opinions": len(opinions),
+            "self_model": {
+                "persistent": True,
+                "has_character": True,
+                "has_revisable_opinions": True,
+                "literal_consciousness_claimed": False,
+                "description": (
+                    "A persistent software self-model with memory, mood, values, "
+                    "evidence-backed opinions, uncertainty, and revision history."
+                ),
+            },
             "circadian_hour": self._local_hour(),
             "sample_opinions": [
                 {
@@ -715,4 +744,3 @@ class PersonaService:
             "source": row["source"],
             "updated_at": row["updated_at"],
         }
-

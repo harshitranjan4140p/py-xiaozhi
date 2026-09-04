@@ -216,6 +216,15 @@ class MonitorCreate(BaseModel):
     enabled: bool = True
 
 
+class ProfileEntryUpdate(BaseModel):
+    category: str = Field(min_length=1, max_length=40)
+    key: str = Field(min_length=1, max_length=120)
+    value: str = Field(min_length=1, max_length=4000)
+    aliases: list[str] = Field(default_factory=list, max_length=64)
+    confirmed: bool = True
+    expires_at: datetime | None = None
+
+
 class GmailConfiguration(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     app_password: str = Field(min_length=8, max_length=200)

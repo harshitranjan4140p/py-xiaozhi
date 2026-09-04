@@ -1,5 +1,20 @@
 # Security and privacy contract
 
+## Voice privacy boundary
+
+Ren Shell continuously evaluates microphone PCM with a small local sherpa-onnx
+keyword spotter while voice is enabled. Before `Ren` is detected, encoded frames
+remain only in a bounded two-second RAM pre-roll and are not sent to XiaoZhi. A
+wake releases that pre-roll and the request audio, then a local silence gate closes
+upload again. The worker never writes audio to disk. If it cannot start, the gate
+fails closed and the Control Center reports the error. `Win+Shift+R` is the explicit
+one-request fallback.
+
+Cloud transcription begins only after this local wake boundary. Aggregate speech
+diagnostics store acceptance, provider, language, confidence, normalization, and
+latency; they do not store raw audio or transcript text. Non-addressed cloud
+transcripts are also discarded before conversation memory as a second gate.
+
 ## Active permission mode
 
 Ren is configured with `permissions.full_control = true`. Both Presence and

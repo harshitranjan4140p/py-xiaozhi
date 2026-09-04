@@ -17,7 +17,10 @@ public sealed class ContractTests
              "device_id":"02:00:00:00:00:01","client_id":"client","code":null,
              "message":"","authorization_url":"https://example.test",
              "listening":true,"speaking":false,"continuous_listening":true,
-             "audio_frames_received":120,"audio_frames_forwarded":118,"audio_frames_dropped":2}
+             "audio_frames_received":120,"audio_frames_forwarded":118,"audio_frames_dropped":2,
+             "ignored_stt_messages":7,"wake_word_required":true,
+             "asr_provider":"xiaozhi-cloud-auto","asr_languages":["en-IN","hi-IN"],
+             "last_asr_language":"hi-IN+en-IN","last_asr_confidence":0.91,"last_asr_latency_ms":245.5}
             """;
         var value = JsonSerializer.Deserialize<AgentStatus>(payload, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         Assert.NotNull(value);
@@ -31,6 +34,13 @@ public sealed class ContractTests
         Assert.Equal(120, value.AudioFramesReceived);
         Assert.Equal(118, value.AudioFramesForwarded);
         Assert.Equal(2, value.AudioFramesDropped);
+        Assert.Equal(7, value.IgnoredSttMessages);
+        Assert.True(value.WakeWordRequired);
+        Assert.Equal("xiaozhi-cloud-auto", value.AsrProvider);
+        Assert.Equal(["en-IN", "hi-IN"], value.AsrLanguages);
+        Assert.Equal("hi-IN+en-IN", value.LastAsrLanguage);
+        Assert.Equal(0.91, value.LastAsrConfidence);
+        Assert.Equal(245.5, value.LastAsrLatencyMs);
     }
 
     [Fact]
@@ -172,6 +182,7 @@ public sealed class ContractTests
         Assert.Contains("browLift", mesh);
         Assert.Contains("leftEye", mesh);
         Assert.Contains("rightEye", mesh);
+        Assert.Contains("VertexProfile", mesh);
         Assert.Contains("private static double Damp", code);
         Assert.DoesNotContain("private static void StepHair", code);
         Assert.DoesNotContain("ReactionGlyph", code);
@@ -242,6 +253,22 @@ public sealed class ContractTests
     }
 
     [Fact]
+    public void PlaybackVisemeAnalyzer_AdaptsToQuietSpeechAndFricatives()
+    {
+        var analyzer = new PlaybackVisemeAnalyzer();
+        var quietHigh = Enumerable.Range(0, 480)
+            .Select(index => (short)(
+                (Math.Sin(index * 2 * Math.PI * 2600 / 24000) * 1450)
+                + (Math.Sin(index * 2 * Math.PI * 3400 / 24000) * 900)))
+            .ToArray();
+        var frame = analyzer.Analyze(quietHigh, 24000);
+        frame = analyzer.Analyze(quietHigh, 24000);
+        Assert.NotEqual(MouthViseme.Neutral, frame.Viseme);
+        Assert.True(frame.Openness > 0.01);
+        Assert.True(frame.Width >= 0.95);
+    }
+
+    [Fact]
     public void PlaybackTap_AnalyzesTheBytesReadByWaveOut()
     {
         var format = new NAudio.Wave.WaveFormat(16000, 16, 1);
@@ -292,6 +319,33 @@ public sealed class ContractTests
         Assert.Equal(System.Windows.Forms.Keys.Tab, DesktopInputService.ParseKey("tab"));
         Assert.Equal(System.Windows.Forms.Keys.LWin, DesktopInputService.ParseKey("win"));
         Assert.Throws<ArgumentException>(() => DesktopInputService.ParseKey("not-a-key"));
+    }
+
+    [Fact]
+    public void CoreClient_EnforcesTheLoopbackToolBridgeBoundary()
+    {
+        var root = FindRepositoryRoot();
+        var client = File.ReadAllText(Path.Combine(
+            root, "src", "Ren.Shell", "Core", "CoreClient.cs"));
+
+        Assert.Contains("BaseUri.IsLoopback", client);
+        Assert.Contains("_toolTasks", client);
+        Assert.Contains("Task.WhenAll(activeToolTasks)", client);
+    }
+
+    [Fact]
+    public void VoiceDefaultsToContinuousListeningWithoutWakeGate()
+    {
+        var root = FindRepositoryRoot();
+        var audio = File.ReadAllText(Path.Combine(
+            root, "src", "Ren.Shell", "Audio", "AudioBridge.cs"));
+        var presence = File.ReadAllText(Path.Combine(
+            root, "config", "personas", "presence.md"));
+
+        Assert.Contains("REN_WAKE_WORD_ENABLED\"), \"true\"", audio);
+        Assert.Contains("ordinary speech is accepted without a wake word", presence);
+        Assert.Contains("Never interpret silence as a conversational turn", presence);
+        Assert.Contains("ren.context.query` with `source: auto`", presence);
     }
 
     private static string FindRepositoryRoot()

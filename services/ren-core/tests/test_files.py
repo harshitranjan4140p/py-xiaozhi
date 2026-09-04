@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ async def test_files_round_trip_and_list(service: UserFileService) -> None:
         str(Path(service.roots[0]) / "notes" / "todo.txt"), "buy milk\n"
     )
     assert written["bytes"] > 0
+    assert written["overwritten"] is False
 
     read = await service.read_text(str(Path(service.roots[0]) / "notes" / "todo.txt"))
     assert read["content"] == "buy milk\n"
@@ -31,10 +33,12 @@ async def test_files_round_trip_and_list(service: UserFileService) -> None:
     listing = await service.list_dir(str(service.roots[0]))
     names = {entry["name"] for entry in listing["entries"]}
     assert "notes" in names
+    assert not ({".git", "identities", "ren.db"} & names)
 
     recursive = await service.list_dir(str(service.roots[0]), recursive=True)
     paths = [entry["path"] for entry in recursive["entries"]]
     assert any("todo.txt" in path for path in paths)
+    assert not any(".git" in path or "identities" in path or "ren.db" in path for path in paths)
 
 
 async def test_files_reject_paths_outside_roots(service: UserFileService) -> None:
@@ -83,10 +87,36 @@ async def test_files_delete_and_binary_detection(service: UserFileService) -> No
     assert not folder.exists()
 
 
+async def test_files_refuse_to_delete_an_approved_root(service: UserFileService) -> None:
+    root = service.roots[0]
+
+    with pytest.raises(ValueError, match="approved file root"):
+        await service.delete(str(root))
+
+    assert root.exists()
+
+
 async def test_files_write_refuses_overwrite_false(service: UserFileService) -> None:
     root = service.roots[0]
     target = root / "keep.txt"
-    await service.write_text(str(target), "one")
+    first = await service.write_text(str(target), "one")
+    assert first["overwritten"] is False
     with pytest.raises(ValueError, match="already exists"):
         await service.write_text(str(target), "two", overwrite=False)
-    assert (await service.read_text(str(target)))["content"] == "one"
+    second = await service.write_text(str(target), "two", overwrite=True)
+    assert second["overwritten"] is True
+    assert (await service.read_text(str(target)))["content"] == "two"
+
+
+async def test_files_use_unique_temporary_names_for_concurrent_writes(
+    service: UserFileService,
+) -> None:
+    target = service.roots[0] / "shared.txt"
+    results = await asyncio.gather(
+        service.write_text(str(target), "first"),
+        service.write_text(str(target), "second"),
+    )
+
+    assert len(results) == 2
+    assert (await service.read_text(str(target)))["content"] in {"first", "second"}
+    assert not list(service.roots[0].glob("*.ren-tmp"))

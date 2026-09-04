@@ -75,4 +75,61 @@ async def test_curator_retries_then_quarantines_failed_work(tmp_path: Path) -> N
 
     status = await curator.status()
     assert status["counts"]["failed"] == 1
+    assert status["needs_attention"] is True
     assert (await curator.claim())["state"] == "idle"
+
+
+@pytest.mark.asyncio
+async def test_curator_default_batch_claims_eight_items(tmp_path: Path) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    memory = MemoryStore(database)
+    await memory.start_session()
+    curator = MemoryCurator(
+        database, memory, EventHub(), tmp_path / "memory" / "briefing.md"
+    )
+    for index in range(9):
+        exchange = await memory.record_exchange(f"Conversation item {index}")
+        await curator.enqueue(
+            exchange, event_type="presence_exchange", source_role="presence"
+        )
+
+    claim = await curator.claim()
+
+    assert len(claim["items"]) == 8
+    assert (await curator.status())["batch_size"] == 8
+
+
+@pytest.mark.asyncio
+async def test_curator_skips_forgotten_sources_without_blocking_queue(
+    tmp_path: Path,
+) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    memory = MemoryStore(database)
+    await memory.start_session()
+    curator = MemoryCurator(
+        database, memory, EventHub(), tmp_path / "memory" / "briefing.md"
+    )
+    forgotten = await memory.record_exchange("Temporary item to remove")
+    available = await memory.record_exchange("Keep this useful project update")
+    forgotten_inbox = await curator.enqueue(
+        forgotten, event_type="presence_exchange", source_role="presence"
+    )
+    available_inbox = await curator.enqueue(
+        available, event_type="presence_exchange", source_role="presence"
+    )
+    assert forgotten is not None
+    await memory.forget(forgotten.id, "user", reason="test cleanup")
+
+    claim = await curator.claim()
+
+    assert claim["state"] == "claimed"
+    assert claim["skipped_ids"] == [forgotten_inbox]
+    assert [item["inbox_id"] for item in claim["items"]] == [available_inbox]
+    skipped_row = await database.fetch_one(
+        "SELECT state, curator_note FROM memory_inbox WHERE id = ?",
+        (forgotten_inbox,),
+    )
+    assert skipped_row is not None and skipped_row["state"] == "completed"
+    assert "safely skipped" in skipped_row["curator_note"]

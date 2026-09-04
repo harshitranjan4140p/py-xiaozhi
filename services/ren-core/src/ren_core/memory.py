@@ -332,6 +332,26 @@ class MemoryStore:
                             fact = statement
                             kind = MemoryKind.RELATIONSHIP
 
+            if category is None:
+                project_match = re.match(
+                    r"^my\s+(?:current\s+)?project\s+(?:is\s+(?:called|named)|is)\s+(.+)$",
+                    statement,
+                    re.IGNORECASE,
+                ) or re.match(
+                    r"^i(?:\s+am|'m)\s+(?:currently\s+)?(?:working\s+on|building|developing)\s+(.+)$",
+                    statement,
+                    re.IGNORECASE,
+                ) or re.match(
+                    r"^i(?:\s+am|'m)\s+(?:currently\s+)?(?:making|creating)\s+(?:a\s+|the\s+|my\s+)?project(?:\s+(?:called|named))?\s+(.+)$",
+                    statement,
+                    re.IGNORECASE,
+                )
+                if project_match:
+                    category = "project-state"
+                    fact = statement
+                    tier = MemoryTier.MEDIUM
+                    importance = 0.78
+
             if category is None or len(fact) > 800 or self._contains_secret(fact):
                 continue
             if memory_key is None:
@@ -343,6 +363,7 @@ class MemoryStore:
                 "preferred-name": "User's preferred name",
                 "name": "User's name",
                 "preference": "Explicit user preference",
+                "project-state": "User's active project",
             }[category]
             record = await self.remember(
                 MemoryCreate(

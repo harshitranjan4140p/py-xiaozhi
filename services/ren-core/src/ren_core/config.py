@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import shutil
@@ -77,6 +78,8 @@ class XiaoZhiSettings:
     protocol: str = "websocket"
     auto_connect: bool = True
     reconnect_max_seconds: int = 30
+    wake_word_required: bool = False
+    wake_words: tuple[str, ...] = ("ren", "wren", "rain", "रेन")
 
 
 @dataclass(slots=True)
@@ -102,6 +105,28 @@ class ResearchSettings:
         "Choose a fresh useful research direction from the supplied privacy-filtered user interest profile",
         "Ren AI reliability, safe autonomy, memory, and proactive agent architecture",
     )
+
+
+@dataclass(slots=True)
+class ProactiveSpeechSettings:
+    enabled: bool = True
+    minimum_score: float = 0.82
+    quiet_start_hour: int = 22
+    quiet_end_hour: int = 8
+    focus_session_minutes: int = 45
+    sensitive_processes: tuple[str, ...] = (
+        "1password", "bitwarden", "keepass", "whatsapp", "signal", "telegram"
+    )
+    interrupting_processes: tuple[str, ...] = (
+        "zoom", "teams", "webex", "obs64", "powerpnt", "vlc", "spotify"
+    )
+
+
+@dataclass(slots=True)
+class SpeechSettings:
+    asr_provider: str = "xiaozhi-cloud-auto"
+    languages: tuple[str, ...] = ("en-IN", "hi-IN")
+    transcript_replacements: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(slots=True)
@@ -197,6 +222,8 @@ class Settings:
     screen_mode: str = "context"
     xiaozhi: XiaoZhiSettings = field(default_factory=XiaoZhiSettings)
     research: ResearchSettings = field(default_factory=ResearchSettings)
+    proactive_speech: ProactiveSpeechSettings = field(default_factory=ProactiveSpeechSettings)
+    speech: SpeechSettings = field(default_factory=SpeechSettings)
     permissions: PermissionSettings = field(default_factory=PermissionSettings)
     adult_mode: AdultModeSettings = field(default_factory=AdultModeSettings)
     files: FileSettings = field(default_factory=FileSettings)
@@ -231,6 +258,8 @@ def load_settings(path: Path | None = None) -> Settings:
                 settings.data_dir = Path(str(configured_dir)).expanduser().resolve()
         xz = data.get("xiaozhi", {})
         research = data.get("research", {})
+        proactive_speech = data.get("proactive_speech", {})
+        speech = data.get("speech", {})
         permissions = data.get("permissions", {})
         adult_mode = data.get("adult_mode", {})
         files = data.get("files", {})
@@ -255,6 +284,14 @@ def load_settings(path: Path | None = None) -> Settings:
             auto_connect=bool(xz.get("auto_connect", settings.xiaozhi.auto_connect)),
             reconnect_max_seconds=int(
                 xz.get("reconnect_max_seconds", settings.xiaozhi.reconnect_max_seconds)
+            ),
+            wake_word_required=bool(
+                xz.get("wake_word_required", settings.xiaozhi.wake_word_required)
+            ),
+            wake_words=tuple(
+                str(value).strip()
+                for value in xz.get("wake_words", settings.xiaozhi.wake_words)
+                if str(value).strip()
             ),
         )
         settings.research = ResearchSettings(
@@ -355,6 +392,91 @@ def load_settings(path: Path | None = None) -> Settings:
                 if str(value).strip()
             )[:24],
         )
+        settings.proactive_speech = ProactiveSpeechSettings(
+            enabled=bool(
+                proactive_speech.get("enabled", settings.proactive_speech.enabled)
+            ),
+            minimum_score=max(
+                0.0,
+                min(
+                    float(
+                        proactive_speech.get(
+                            "minimum_score", settings.proactive_speech.minimum_score
+                        )
+                    ),
+                    1.0,
+                ),
+            ),
+            quiet_start_hour=max(
+                0,
+                min(
+                    int(
+                        proactive_speech.get(
+                            "quiet_start_hour",
+                            settings.proactive_speech.quiet_start_hour,
+                        )
+                    ),
+                    23,
+                ),
+            ),
+            quiet_end_hour=max(
+                0,
+                min(
+                    int(
+                        proactive_speech.get(
+                            "quiet_end_hour",
+                            settings.proactive_speech.quiet_end_hour,
+                        )
+                    ),
+                    23,
+                ),
+            ),
+            focus_session_minutes=max(
+                10,
+                min(
+                    int(
+                        proactive_speech.get(
+                            "focus_session_minutes",
+                            settings.proactive_speech.focus_session_minutes,
+                        )
+                    ),
+                    240,
+                ),
+            ),
+            sensitive_processes=tuple(
+                str(value).strip().casefold()
+                for value in proactive_speech.get(
+                    "sensitive_processes", settings.proactive_speech.sensitive_processes
+                )
+                if str(value).strip()
+            ),
+            interrupting_processes=tuple(
+                str(value).strip().casefold()
+                for value in proactive_speech.get(
+                    "interrupting_processes",
+                    settings.proactive_speech.interrupting_processes,
+                )
+                if str(value).strip()
+            ),
+        )
+        replacements = speech.get("transcript_replacements", {})
+        settings.speech = SpeechSettings(
+            asr_provider=str(
+                speech.get("asr_provider", settings.speech.asr_provider)
+            ).strip() or settings.speech.asr_provider,
+            languages=tuple(
+                str(value).strip()
+                for value in speech.get("languages", settings.speech.languages)
+                if str(value).strip()
+            ),
+            transcript_replacements=tuple(
+                (str(source).strip(), str(target).strip())
+                for source, target in (
+                    replacements.items() if isinstance(replacements, dict) else ()
+                )
+                if str(source).strip() and str(target).strip()
+            ),
+        )
         settings.permissions = PermissionSettings(
             full_control=bool(permissions.get("full_control", False)),
             allow_read=bool(permissions.get("allow_read", True)),
@@ -444,6 +566,25 @@ def _validate_settings(settings: Settings) -> None:
     An invalid IANA timezone currently raises deep inside the Research runtime,
     and an out-of-range stated age renders the Control Center misleading.
     """
+    host = settings.host.strip().strip("[]")
+    try:
+        is_loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        is_loopback = host.casefold() == "localhost"
+    if not is_loopback:
+        raise ValueError(
+            "config: app.api_host must be a loopback address "
+            f"(127.0.0.1, ::1, or localhost), got {settings.host!r}"
+        )
+    if not (1 <= settings.port <= 65535):
+        raise ValueError(
+            f"config: app.api_port must be between 1 and 65535, got {settings.port}"
+        )
+    if settings.xiaozhi.wake_word_required and not settings.xiaozhi.wake_words:
+        raise ValueError(
+            "config: xiaozhi.wake_words must contain at least one phrase when "
+            "wake_word_required is true"
+        )
     try:
         ZoneInfo(settings.timezone)
     except ZoneInfoNotFoundError as exc:

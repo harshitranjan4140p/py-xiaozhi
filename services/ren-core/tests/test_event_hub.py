@@ -1,8 +1,10 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
+from ren_core.ambient import AmbientObserver
 from ren_core.events import EventHub
 
 
@@ -47,6 +49,52 @@ async def test_tool_requests_only_go_to_declared_shell_executor() -> None:
     assert hub.connected_shells == 2
     assert hub.connected_tool_shells == 1
     await hub.detach(observer_key)
+
+
+@pytest.mark.asyncio
+async def test_tool_result_must_come_from_the_assigned_executor() -> None:
+    hub = EventHub()
+    executor = FakeSocket()
+    observer = FakeSocket()
+    executor_key = await hub.attach(executor)  # type: ignore[arg-type]
+    observer_key = await hub.attach(observer)  # type: ignore[arg-type]
+    await hub.receive(
+        executor_key, {"type": "shell.hello", "capabilities": {"tools": True}}
+    )
+
+    request = asyncio.create_task(hub.request_shell("ren.screen.context", {}))
+    await asyncio.sleep(0)
+    request_id = executor.sent[-1]["request_id"]
+    await hub.receive(
+        observer_key,
+        {"type": "tool.result", "request_id": request_id, "payload": {"forged": True}},
+    )
+    assert not request.done()
+
+    await hub.receive(
+        executor_key,
+        {"type": "tool.result", "request_id": request_id, "payload": {"ok": True}},
+    )
+    assert await request == {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_executor_disconnect_fails_its_pending_request_immediately() -> None:
+    hub = EventHub()
+    executor = FakeSocket()
+    executor_key = await hub.attach(executor)  # type: ignore[arg-type]
+    await hub.receive(
+        executor_key, {"type": "shell.hello", "capabilities": {"tools": True}}
+    )
+
+    request = asyncio.create_task(
+        hub.request_shell("ren.screen.context", {}, timeout=30)
+    )
+    await asyncio.sleep(0)
+    await hub.detach(executor_key)
+
+    with pytest.raises(RuntimeError, match="disconnected"):
+        await asyncio.wait_for(request, timeout=0.5)
 
 
 @pytest.mark.asyncio
@@ -137,4 +185,77 @@ async def test_desktop_activity_is_bounded_sanitized_and_volatile() -> None:
     assert activity["latest"]["cursor"] == {"x": 1200, "y": 500}
     assert "value" not in activity["latest"]["focus"]
     assert "screenshot" not in activity["latest"]
+    assert activity["summary"]["has_observation"] is True
+    assert activity["summary"]["current"]["process"] == "code.exe"
+    await hub.detach(key)
+
+
+@pytest.mark.asyncio
+async def test_desktop_activity_tracks_episodes_without_heartbeat_noise() -> None:
+    hub = EventHub()
+    socket = FakeSocket()
+    key = await hub.attach(socket)  # type: ignore[arg-type]
+    await hub.receive(key, {"type": "shell.hello", "capabilities": {"tools": True}})
+    now = datetime.now(UTC)
+
+    async def observe(seconds_ago: int, process: str, process_id: int) -> None:
+        await hub.receive(
+            key,
+            {
+                "type": "desktop.activity",
+                "payload": {
+                    "observed_at": (now - timedelta(seconds=seconds_ago)).isoformat(),
+                    "process": process,
+                    "process_id": process_id,
+                    "window": f"{process} window",
+                    "focus": {"name": "Editor", "control_type": "Document"},
+                },
+            },
+        )
+
+    await observe(20, "code.exe", 42)
+    await observe(10, "code.exe", 42)
+    await observe(0, "powershell.exe", 84)
+
+    activity = hub.desktop_activity(10)
+    assert len(activity["items"]) == 2
+    assert activity["items"][0]["started_at"] == (now - timedelta(seconds=20)).isoformat()
+    assert activity["items"][0]["duration_seconds"] == pytest.approx(20.0)
+    assert activity["summary"]["aware"] is True
+    assert activity["summary"]["recent_processes"] == ["powershell.exe", "code.exe"]
+    assert activity["summary"]["activity_changes"] == 1
+    await hub.detach(key)
+
+
+@pytest.mark.asyncio
+async def test_ambient_awareness_is_local_semantic_metadata_only() -> None:
+    hub = EventHub()
+    observer = AmbientObserver(hub)
+    socket = FakeSocket()
+    key = await hub.attach(socket)  # type: ignore[arg-type]
+    await hub.receive(key, {"type": "shell.hello", "capabilities": {"tools": True}})
+    await observer.start()
+    await hub.receive(
+        key,
+        {
+            "type": "desktop.activity",
+            "payload": {
+                "process": "code.exe",
+                "process_id": 42,
+                "window": "Ren AI",
+                "focus": {"name": "Editor", "control_type": "Document"},
+            },
+        },
+    )
+
+    awareness = observer.latest_scene()
+
+    assert awareness is not None
+    assert awareness["source"] == "local-semantic-desktop-activity"
+    assert awareness["volatile"] is True
+    assert awareness["persisted"] is False
+    assert awareness["captures_images"] is False
+    assert awareness["summary"]["current"]["process"] == "code.exe"
+    await observer.stop()
+    assert observer.latest_scene() is None
     await hub.detach(key)

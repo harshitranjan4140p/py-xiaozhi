@@ -10,6 +10,8 @@ import httpx
 from bs4 import BeautifulSoup
 from scrapling import AsyncFetcher
 
+MAX_PUBLIC_RESPONSE_BYTES = 4_000_000
+
 
 class WebResearchService:
     """Free, no-key public search/extraction for Operator and Research."""
@@ -133,19 +135,28 @@ class WebResearchService:
         async with httpx.AsyncClient(headers=self._headers, timeout=20) as client:
             for _ in range(4):
                 await self._validate_public_url(current)
-                response = await client.get(current, follow_redirects=False)
-                if response.status_code not in {301, 302, 303, 307, 308}:
-                    response.raise_for_status()
-                    return (
-                        response.content,
-                        {key.lower(): value for key, value in response.headers.items()},
-                        str(response.url),
-                        "httpx",
-                    )
-                location = response.headers.get("location")
-                if not location:
-                    break
-                current = urljoin(str(response.url), location)
+                async with client.stream(
+                    "GET", current, follow_redirects=False
+                ) as response:
+                    headers = {
+                        key.lower(): value for key, value in response.headers.items()
+                    }
+                    response_url = str(response.url)
+                    if response.status_code not in {301, 302, 303, 307, 308}:
+                        response.raise_for_status()
+                        self._reject_oversized_content_length(headers)
+                        body = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            body.extend(chunk)
+                            if len(body) > MAX_PUBLIC_RESPONSE_BYTES:
+                                raise ValueError(
+                                    "Public page exceeds the 4 MB extraction limit"
+                                )
+                        return bytes(body), headers, response_url, "httpx"
+                    location = headers.get("location")
+                    if not location:
+                        break
+                    current = urljoin(response_url, location)
         raise ValueError("Public page redirected too many times")
 
     async def _get_public_scrapling(
@@ -168,12 +179,25 @@ class WebResearchService:
             if status not in {301, 302, 303, 307, 308}:
                 if status >= 400:
                     raise RuntimeError(f"Public page returned HTTP {status}")
-                return bytes(response.body), headers, response_url, "Scrapling Fetcher"
+                self._reject_oversized_content_length(headers)
+                body = bytes(response.body)
+                if len(body) > MAX_PUBLIC_RESPONSE_BYTES:
+                    raise ValueError("Public page exceeds the 4 MB extraction limit")
+                return body, headers, response_url, "Scrapling Fetcher"
             location = headers.get("location")
             if not location:
                 break
             current = urljoin(response_url, location)
         raise ValueError("Public page redirected too many times")
+
+    @staticmethod
+    def _reject_oversized_content_length(headers: dict[str, str]) -> None:
+        try:
+            content_length = int(headers.get("content-length", "0"))
+        except ValueError:
+            return
+        if content_length > MAX_PUBLIC_RESPONSE_BYTES:
+            raise ValueError("Public page exceeds the 4 MB extraction limit")
 
     @staticmethod
     def _decode(body: bytes, headers: dict[str, str]) -> str:

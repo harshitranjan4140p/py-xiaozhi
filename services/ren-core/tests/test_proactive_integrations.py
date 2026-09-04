@@ -79,6 +79,38 @@ async def test_cross_source_fusion_and_monitor_crud(tmp_path: Path) -> None:
     await service.stop()
 
 
+@pytest.mark.asyncio
+async def test_useful_desktop_signal_reaches_speech_policy_without_persisting_score(
+    tmp_path: Path,
+) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    callbacks: list[dict] = []
+
+    async def capture(alert: dict) -> None:
+        callbacks.append(alert)
+
+    events = EventHub()
+    service = ProactiveIntelligenceService(
+        database, events, JobDirector(database, events), alert_callback=capture
+    )
+    await service.ingest(
+        SignalCreate(
+            source="desktop",
+            kind="stalled-download-context",
+            severity=SignalSeverity.MEDIUM,
+            title="A download may be stalled",
+            summary="A non-sensitive download has remained active.",
+            evidence={"redacted": True, "usefulness_score": 0.84},
+            dedup_key="desktop:stalled-download:test",
+        )
+    )
+
+    assert callbacks[0]["speech_score"] == pytest.approx(0.84)
+    persisted = (await service.list_alerts())[0]
+    assert "speech_score" not in persisted
+
+
 def test_simulation_is_deterministic_and_labels_assumptions() -> None:
     scenarios = [
         {"name": "release succeeds", "probability": 0.7, "impact": 10},

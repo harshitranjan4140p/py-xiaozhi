@@ -19,6 +19,11 @@ activation_version = "v2"
 protocol = "websocket"
 auto_connect = true
 reconnect_max_seconds = 30
+# Presence stays quietly available but only answers speech addressed to Ren.
+wake_word_required = false
+# Include conservative ASR variants for Indian English/Hinglish. Put uncommon
+# personal pronunciations here rather than weakening the gate globally.
+wake_words = ["ren", "wren", "rain", "रेन"]
 presence_enabled = true
 operator_enabled = true
 memory_enabled = true
@@ -69,6 +74,21 @@ topics = [
   "Choose a fresh useful research direction from the supplied privacy-filtered user interest profile",
   "Ren AI reliability, safe autonomy, memory, and proactive agent architecture",
 ]
+
+[proactive_speech]
+enabled = true
+minimum_score = 0.82
+quiet_start_hour = 22
+quiet_end_hour = 8
+focus_session_minutes = 45
+sensitive_processes = ["1password", "bitwarden", "keepass", "whatsapp", "signal", "telegram"]
+interrupting_processes = ["zoom", "teams", "webex", "obs64", "powerpnt", "vlc", "spotify"]
+
+[speech]
+asr_provider = "xiaozhi-cloud-auto"
+languages = ["en-IN", "hi-IN"]
+# Explicit user corrections only. Example: { "wrong transcript" = "preferred spelling" }
+transcript_replacements = {}
 
 [memory]
 backend = "sqlite_fts5"

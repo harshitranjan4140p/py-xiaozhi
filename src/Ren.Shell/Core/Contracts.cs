@@ -23,6 +23,13 @@ public sealed record AgentStatus(
     [property: JsonPropertyName("audio_frames_dropped")] long AudioFramesDropped = 0,
     [property: JsonPropertyName("vision_ready")] bool VisionReady = false,
     [property: JsonPropertyName("stt_messages")] long SttMessages = 0,
+    [property: JsonPropertyName("ignored_stt_messages")] long IgnoredSttMessages = 0,
+    [property: JsonPropertyName("wake_word_required")] bool WakeWordRequired = false,
+    [property: JsonPropertyName("asr_provider")] string AsrProvider = "",
+    [property: JsonPropertyName("asr_languages")] IReadOnlyList<string>? AsrLanguages = null,
+    [property: JsonPropertyName("last_asr_language")] string LastAsrLanguage = "",
+    [property: JsonPropertyName("last_asr_confidence")] double? LastAsrConfidence = null,
+    [property: JsonPropertyName("last_asr_latency_ms")] double? LastAsrLatencyMs = null,
     [property: JsonPropertyName("mcp_tool_calls")] long McpToolCalls = 0,
     [property: JsonPropertyName("last_tool_name")] string LastToolName = "");
 

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -61,9 +63,13 @@ class UserFileService:
         return resolved
 
     @staticmethod
-    def _deny(path: Path) -> None:
+    def _is_denied(path: Path) -> bool:
         parts = {part.casefold() for part in path.parts}
-        if parts & DENY_PARTS or path.name.casefold() in DENY_NAMES:
+        return bool(parts & DENY_PARTS or path.name.casefold() in DENY_NAMES)
+
+    @classmethod
+    def _deny(cls, path: Path) -> None:
+        if cls._is_denied(path):
             raise ValueError(f"path is protected: {path}")
 
     async def list_dir(
@@ -73,30 +79,52 @@ class UserFileService:
         target = self._resolve(path, must_exist=True)
         if not target.is_dir():
             raise ValueError(f"not a directory: {target}")
-        entries: list[dict[str, Any]] = []
-        try:
-            if recursive:
-                iterator = target.rglob("*")
-            else:
-                iterator = target.iterdir()
-            for child in iterator:
-                try:
-                    stat = child.stat()
-                except OSError:
-                    continue
-                if child.is_file() or (not recursive and child.is_dir()):
-                    entries.append(
-                        {
-                            "name": child.name,
-                            "path": str(child),
-                            "type": "dir" if child.is_dir() else "file",
-                            "bytes": stat.st_size if child.is_file() else 0,
-                            "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
-                        }
-                    )
-        except OSError as exc:
-            raise ValueError(f"cannot list path: {exc}") from exc
-        entries.sort(key=lambda item: (item["type"], item["name"].casefold()))
+        def collect() -> list[dict[str, Any]]:
+            entries: list[dict[str, Any]] = []
+            try:
+                if recursive:
+                    children: list[Path] = []
+                    for directory, dirnames, filenames in os.walk(
+                        target, followlinks=False
+                    ):
+                        parent = Path(directory)
+                        dirnames[:] = [
+                            name
+                            for name in dirnames
+                            if not (parent / name).is_symlink()
+                            and not self._is_denied(parent / name)
+                        ]
+                        children.extend(parent / name for name in filenames)
+                else:
+                    children = list(target.iterdir())
+
+                for child in children:
+                    if child.is_symlink() or self._is_denied(child):
+                        continue
+                    try:
+                        stat = child.stat()
+                    except OSError:
+                        continue
+                    is_file = child.is_file()
+                    is_dir = child.is_dir()
+                    if is_file or (not recursive and is_dir):
+                        entries.append(
+                            {
+                                "name": child.name,
+                                "path": str(child),
+                                "type": "dir" if is_dir else "file",
+                                "bytes": stat.st_size if is_file else 0,
+                                "modified": datetime.fromtimestamp(
+                                    stat.st_mtime
+                                ).isoformat(timespec="seconds"),
+                            }
+                        )
+            except OSError as exc:
+                raise ValueError(f"cannot list path: {exc}") from exc
+            entries.sort(key=lambda item: (item["type"], item["name"].casefold()))
+            return entries
+
+        entries = await asyncio.to_thread(collect)
         return {"path": str(target), "entries": entries[:limit], "total": len(entries)}
 
     async def read_text(self, path: str, max_chars: int = 50_000) -> dict[str, Any]:
@@ -104,15 +132,18 @@ class UserFileService:
         target = self._resolve(path, must_exist=True)
         if not target.is_file():
             raise ValueError(f"not a file: {target}")
-        size = target.stat().st_size
-        if size > MAX_BYTES:
-            raise ValueError(
-                f"file is {size} bytes; the read limit is {MAX_BYTES} bytes"
-            )
-        try:
-            data = target.read_bytes()
-        except OSError as exc:
-            raise ValueError(f"cannot read file: {exc}") from exc
+        def read() -> tuple[int, bytes]:
+            size = target.stat().st_size
+            if size > MAX_BYTES:
+                raise ValueError(
+                    f"file is {size} bytes; the read limit is {MAX_BYTES} bytes"
+                )
+            try:
+                return size, target.read_bytes()
+            except OSError as exc:
+                raise ValueError(f"cannot read file: {exc}") from exc
+
+        size, data = await asyncio.to_thread(read)
         if b"\x00" in data[:8192]:
             return {
                 "path": str(target),
@@ -139,31 +170,57 @@ class UserFileService:
         if len(text.encode("utf-8", errors="replace")) > MAX_BYTES:
             raise ValueError(f"content exceeds the {MAX_BYTES} byte write limit")
         target = self._resolve(path)
-        if target.exists() and target.is_dir():
-            raise ValueError(f"path is a directory: {target}")
-        if target.exists() and not overwrite:
-            raise ValueError(f"file already exists: {target}")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_suffix(target.suffix + ".ren-tmp")
-        try:
-            temporary.write_text(text, encoding="utf-8", newline="")
-            temporary.replace(target)
-        finally:
-            temporary.unlink(missing_ok=True)
-        return {
-            "path": str(target),
-            "bytes": target.stat().st_size,
-            "overwritten": target.exists(),
-        }
+        def write() -> dict[str, Any]:
+            existed = target.exists()
+            if existed and target.is_dir():
+                raise ValueError(f"path is a directory: {target}")
+            if existed and not overwrite:
+                raise ValueError(f"file already exists: {target}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    newline="",
+                    prefix=f".{target.name}.",
+                    suffix=".ren-tmp",
+                    dir=target.parent,
+                    delete=False,
+                ) as handle:
+                    handle.write(text)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                    temporary = Path(handle.name)
+                temporary.replace(target)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+            return {
+                "path": str(target),
+                "bytes": target.stat().st_size,
+                "overwritten": existed,
+            }
+
+        return await asyncio.to_thread(write)
 
     async def delete(self, path: str) -> dict[str, Any]:
         target = self._resolve(path, must_exist=True)
-        removed = {"path": str(target), "type": "dir" if target.is_dir() else "file"}
-        try:
-            if target.is_dir():
-                shutil.rmtree(target)
-            else:
-                target.unlink()
-        except OSError as exc:
-            raise ValueError(f"cannot delete path: {exc}") from exc
-        return removed
+        if target in self.roots:
+            raise ValueError(f"cannot delete an approved file root: {target}")
+
+        def remove() -> dict[str, Any]:
+            removed = {
+                "path": str(target),
+                "type": "dir" if target.is_dir() else "file",
+            }
+            try:
+                if target.is_dir():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
+            except OSError as exc:
+                raise ValueError(f"cannot delete path: {exc}") from exc
+            return removed
+
+        return await asyncio.to_thread(remove)

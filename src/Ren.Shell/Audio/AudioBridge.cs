@@ -1,5 +1,6 @@
 using System.IO;
 using System.Net.WebSockets;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using Concentus;
@@ -23,7 +24,14 @@ public sealed record AudioBridgeStatus(
     long FramesCaptured,
     long FramesSent,
     long FramesReceived,
-    string LastError);
+    string LastError,
+    bool WakeGateEnabled = false,
+    bool WakeDetectorReady = false,
+    bool WakeActive = false,
+    long WakeDetections = 0,
+    long WakeFramesHeld = 0,
+    string LastWakeWord = "",
+    string WakeError = "");
 
 public sealed class AudioBridge : IAsyncDisposable
 {
@@ -31,11 +39,13 @@ public sealed class AudioBridge : IAsyncDisposable
     private const int OutputRate = 16000;
     private const int FrameMilliseconds = 60;
     private const int InputSamples = InputRate * FrameMilliseconds / 1000;
+    private const int PreRollFrames = 34;
     private const string DefaultPreferredDevice = "PD100X";
 
     private readonly Uri _baseUri;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly SemaphoreSlim _lifecycleLock = new(1, 1);
+    private readonly SemaphoreSlim _socketSendLock = new(1, 1);
     private readonly object _captureLock = new();
     private readonly List<byte> _capture = new(InputSamples * 4);
     private Channel<byte[]>? _frames;
@@ -46,6 +56,7 @@ public sealed class AudioBridge : IAsyncDisposable
     private BufferedWaveProvider? _playback;
     private IOpusEncoder? _encoder;
     private IOpusDecoder? _decoder;
+    private LocalWakeWordDetector? _wakeDetector;
     private EchoCancellationProcessor? _aec;
     private Task? _sendLoop;
     private Task? _receiveLoop;
@@ -60,6 +71,16 @@ public sealed class AudioBridge : IAsyncDisposable
     private long _framesCaptured;
     private long _framesSent;
     private long _framesReceived;
+    private readonly Queue<byte[]> _preRoll = new();
+    private readonly bool _wakeGateEnabled = string.Equals(
+        Environment.GetEnvironmentVariable("REN_WAKE_WORD_ENABLED"), "true",
+        StringComparison.OrdinalIgnoreCase);
+    private bool _wakeActive;
+    private DateTimeOffset _wakeOpenedAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastVoiceAt = DateTimeOffset.MinValue;
+    private long _wakeDetections;
+    private long _wakeFramesHeld;
+    private string _lastWakeWord = "";
     private readonly PlaybackVisemeAnalyzer _visemeAnalyzer = new();
     private readonly object _playbackAnalysisLock = new();
 
@@ -84,7 +105,14 @@ public sealed class AudioBridge : IAsyncDisposable
         Interlocked.Read(ref _framesCaptured),
         Interlocked.Read(ref _framesSent),
         Interlocked.Read(ref _framesReceived),
-        _lastError);
+        _lastError,
+        _wakeGateEnabled,
+        _wakeDetector?.Ready == true,
+        _wakeActive,
+        Interlocked.Read(ref _wakeDetections),
+        Interlocked.Read(ref _wakeFramesHeld),
+        _lastWakeWord,
+        _wakeDetector?.LastError ?? "");
 
     public AudioBridge(Uri baseUri)
     {
@@ -186,6 +214,11 @@ public sealed class AudioBridge : IAsyncDisposable
             Interlocked.Exchange(ref _framesCaptured, 0);
             Interlocked.Exchange(ref _framesSent, 0);
             Interlocked.Exchange(ref _framesReceived, 0);
+            Interlocked.Exchange(ref _wakeDetections, 0);
+            Interlocked.Exchange(ref _wakeFramesHeld, 0);
+            _lastWakeWord = "";
+            _wakeActive = !_wakeGateEnabled;
+            _preRoll.Clear();
             _lastError = "";
             _session = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
             _frames = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(120)
@@ -215,6 +248,13 @@ public sealed class AudioBridge : IAsyncDisposable
                     InputRate, 1, OpusApplication.OPUS_APPLICATION_VOIP, null);
                 _encoder.Bitrate = 24000;
                 _decoder = OpusCodecFactory.CreateDecoder(OutputRate, 1, null);
+                if (_wakeGateEnabled)
+                {
+                    _wakeDetector = new LocalWakeWordDetector();
+                    _wakeDetector.Detected += WakeWordDetected;
+                    _wakeDetector.StateChanged += WakeDetectorStateChanged;
+                    _wakeDetector.Start();
+                }
 
                 _playback = new BufferedWaveProvider(new WaveFormat(OutputRate, 16, 1))
                 {
@@ -310,6 +350,13 @@ public sealed class AudioBridge : IAsyncDisposable
         _socket = null;
         _aec?.Dispose();
         _aec = null;
+        if (_wakeDetector is not null)
+        {
+            _wakeDetector.Detected -= WakeWordDetected;
+            _wakeDetector.StateChanged -= WakeDetectorStateChanged;
+            await _wakeDetector.DisposeAsync();
+            _wakeDetector = null;
+        }
         // Clear the frame channel and codecs under the capture lock so a
         // lingering capture callback can never observe a non-null _frames
         // with a null _encoder.
@@ -318,6 +365,8 @@ public sealed class AudioBridge : IAsyncDisposable
             _frames = null;
             _encoder = null;
             _decoder = null;
+            _preRoll.Clear();
+            _wakeActive = false;
         }
         _session?.Dispose();
         _session = null;
@@ -344,6 +393,20 @@ public sealed class AudioBridge : IAsyncDisposable
             _aec.ProcessCapture(samples.AsSpan());
             Buffer.BlockCopy(samples, 0, captured, 0, captured.Length);
         }
+        if (_wakeGateEnabled)
+        {
+            _wakeDetector?.Offer(captured);
+            var level = PlaybackLevelFromBytes(captured);
+            var now = DateTimeOffset.UtcNow;
+            if (_wakeActive && level >= 0.045)
+                _lastVoiceAt = now;
+            if (_wakeActive
+                && now - _wakeOpenedAt >= TimeSpan.FromSeconds(1)
+                && now - _lastVoiceAt >= TimeSpan.FromSeconds(1.4))
+                _wakeActive = false;
+            if (_wakeActive && now - _wakeOpenedAt >= TimeSpan.FromSeconds(45))
+                _wakeActive = false;
+        }
         lock (_captureLock)
         {
             if (!_captureEnabled || _frames is null)
@@ -359,11 +422,70 @@ public sealed class AudioBridge : IAsyncDisposable
                 var encoded = new byte[4096];
                 var length = _encoder!.Encode(
                     pcm.AsSpan(), InputSamples, encoded.AsSpan(), encoded.Length);
-                if (_frames.Writer.TryWrite(encoded[..length]))
-                    Interlocked.Increment(ref _framesCaptured);
+                var frame = encoded[..length];
+                Interlocked.Increment(ref _framesCaptured);
+                if (_wakeGateEnabled && !_wakeActive)
+                {
+                    _preRoll.Enqueue(frame);
+                    while (_preRoll.Count > PreRollFrames)
+                        _preRoll.Dequeue();
+                    Interlocked.Increment(ref _wakeFramesHeld);
+                    continue;
+                }
+                _frames.Writer.TryWrite(frame);
             }
         }
     }
+
+    /// <summary>Deterministic fallback for a UI push-to-talk affordance.</summary>
+    public void AuthorizeNextUtterance(string reason = "push-to-talk")
+    {
+        if (!_wakeGateEnabled)
+            return;
+        OpenWakeGate(reason);
+    }
+
+    private void WakeWordDetected(object? sender, string keyword) => OpenWakeGate(keyword);
+
+    private void OpenWakeGate(string keyword)
+    {
+        try { SendWakeControlAsync(keyword).GetAwaiter().GetResult(); }
+        catch (Exception exc) { _lastError = $"Wake signal failed: {exc.Message}"; }
+        lock (_captureLock)
+        {
+            _wakeActive = true;
+            _wakeOpenedAt = DateTimeOffset.UtcNow;
+            _lastVoiceAt = _wakeOpenedAt;
+            _lastWakeWord = keyword;
+            Interlocked.Increment(ref _wakeDetections);
+            if (_frames is not null)
+                while (_preRoll.TryDequeue(out var frame))
+                    _frames.Writer.TryWrite(frame);
+        }
+        NotifyDiagnostics();
+    }
+
+    private async Task SendWakeControlAsync(string keyword)
+    {
+        if (_socket?.State != WebSocketState.Open || _session is null)
+            return;
+        var payload = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            type = "local.wake",
+            keyword,
+        }));
+        await _socketSendLock.WaitAsync(_session.Token);
+        try
+        {
+            await _socket.SendAsync(payload, WebSocketMessageType.Text, true, _session.Token);
+        }
+        finally
+        {
+            _socketSendLock.Release();
+        }
+    }
+
+    private void WakeDetectorStateChanged(object? sender, EventArgs args) => NotifyDiagnostics();
 
     private void InputRecordingStopped(object? sender, StoppedEventArgs args)
     {
@@ -379,8 +501,16 @@ public sealed class AudioBridge : IAsyncDisposable
             {
                 if (_socket?.State != WebSocketState.Open)
                     throw new WebSocketException("The local Ren audio connection closed");
-                await _socket.SendAsync(
-                    frame, WebSocketMessageType.Binary, true, cancellationToken);
+                await _socketSendLock.WaitAsync(cancellationToken);
+                try
+                {
+                    await _socket.SendAsync(
+                        frame, WebSocketMessageType.Binary, true, cancellationToken);
+                }
+                finally
+                {
+                    _socketSendLock.Release();
+                }
                 Interlocked.Increment(ref _framesSent);
             }
         }
@@ -531,6 +661,7 @@ public sealed class AudioBridge : IAsyncDisposable
         _shutdown.Cancel();
         await StopAsync();
         _lifecycleLock.Dispose();
+        _socketSendLock.Dispose();
         _shutdown.Dispose();
     }
 }

@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "canvas": {
     "width": 1024,
     "height": 1536
@@ -45,6 +45,10 @@
     "alternate_mouth_artwork": false,
     "continuous_pcm_deformation": true,
     "continuous_viseme_blending": true,
+    "adaptive_voice_level_calibration": true,
+    "fricative_viseme": true,
+    "speech_driven_jaw_deformation": true,
+    "attentive_listening_pose": true,
     "symbolic_reaction_glyphs": false,
     "recordable": true
   }

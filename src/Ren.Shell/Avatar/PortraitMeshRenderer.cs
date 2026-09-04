@@ -21,6 +21,7 @@ public sealed class PortraitMeshRenderer
     private readonly MeshGeometry3D _mesh = new();
     private readonly double[] _uCoordinates;
     private readonly double[] _vCoordinates;
+    private readonly VertexProfile[] _vertices;
     private readonly SpringChannel _wind = new(0.62);
     private readonly SpringChannel _leftHair = new(0.52);
     private readonly SpringChannel _rightHair = new(0.68);
@@ -34,18 +35,21 @@ public sealed class PortraitMeshRenderer
     private double _previousAttention;
 
     public ModelVisual3D Visual { get; }
-    public int VertexCount => _uCoordinates.Length * _vCoordinates.Length;
+    public int VertexCount => _vertices.Length;
 
     public PortraitMeshRenderer(ImageSource portrait)
     {
         _uCoordinates = Coordinates(
             28,
             FeatureLines(LeftEyeU, 0.046, 0.0075),
-            FeatureLines(RightEyeU, 0.046, 0.0075));
+            FeatureLines(RightEyeU, 0.046, 0.0075),
+            FeatureLines(0.486, 0.115, 0.012));
         _vCoordinates = Coordinates(
             42,
             FeatureLines(0.330, 0.044, 0.0065),
-            FeatureLines(0.294, 0.024, 0.006));
+            FeatureLines(0.294, 0.024, 0.006),
+            FeatureLines(0.397, 0.085, 0.008));
+        _vertices = BuildVertexProfiles();
 
         BuildStaticMesh();
         var brush = new ImageBrush(portrait)
@@ -64,7 +68,7 @@ public sealed class PortraitMeshRenderer
         group.Children.Add(new AmbientLight(Colors.White));
         group.Children.Add(model);
         Visual = new ModelVisual3D { Content = group };
-        Update(0, 0, 0, 0, 0, 0, 1, 0, false, force: true);
+        Update(0, 0, 0, 0, 0, 0, 1, 0, false, false, 0, 0, force: true);
     }
 
     public void Update(
@@ -77,6 +81,9 @@ public sealed class PortraitMeshRenderer
         double windStrength,
         double attentionMotion,
         bool speaking,
+        bool listening,
+        double mouthOpen,
+        double speechEnergy,
         bool force = false)
     {
         var elapsed = double.IsNegativeInfinity(_lastUpdateSeconds)
@@ -107,47 +114,48 @@ public sealed class PortraitMeshRenderer
         var leftTargetX = Math.Clamp(_eyeX + convergence + microX, -1, 1);
         var rightTargetX = Math.Clamp(_eyeX - convergence + microX, -1, 1);
         var targetY = Math.Clamp(_eyeY + microY, -1, 1);
+        var clampedBrowLift = Math.Clamp(browLift, -1, 1);
+        var clampedBrowPinch = Math.Clamp(browPinch, 0, 1);
+        var open = Math.Clamp(mouthOpen, 0, 1);
+        var speechJaw = 0.0065 + Math.Clamp(speechEnergy, 0, 1) * 0.0025;
+        var attentive = listening && !speaking;
 
-        foreach (var v in _vCoordinates)
+        for (var index = 0; index < _vertices.Length; index++)
         {
-            foreach (var u in _uCoordinates)
-            {
-                var x = u - 0.5;
-                var y = AspectHeight * (0.5 - v);
+            ref readonly var vertex = ref _vertices[index];
+            var x = vertex.BaseX;
+            var y = vertex.BaseY;
 
-                ApplySecondaryMotion(u, v, timeSeconds, ref x, ref y);
+            ApplySecondaryMotion(vertex, timeSeconds, ref x, ref y);
 
-                var leftEye = Gaussian(u, v, LeftEyeU, LeftEyeV, 0.036, 0.020);
-                var rightEye = Gaussian(u, v, RightEyeU, RightEyeV, 0.036, 0.020);
-                var leftBrow = Gaussian(u, v, LeftEyeU, 0.294, 0.052, 0.021);
-                var rightBrow = Gaussian(u, v, RightEyeU, 0.291, 0.052, 0.021);
+            // The open eye artwork is compressed inside the connected mesh.
+            // Neighbouring triangles fill the eyelid area, so a blink never
+            // exposes a cutout edge or requires alternate eye artwork.
+            y += AspectHeight * (vertex.V - LeftEyeV) * _blink * vertex.LeftEye * 0.94;
+            y += AspectHeight * (vertex.V - RightEyeV) * _blink * vertex.RightEye * 0.94;
 
-                // The open eye artwork is compressed inside the connected mesh.
-                // Neighbouring triangles fill the eyelid area, so a blink never
-                // exposes a cutout edge or requires alternate eye artwork.
-                y += AspectHeight * (v - LeftEyeV) * _blink * leftEye * 0.94;
-                y += AspectHeight * (v - RightEyeV) * _blink * rightEye * 0.94;
+            y += clampedBrowLift * vertex.BrowWeight * 0.0052;
+            x += clampedBrowPinch * vertex.BrowWeight * vertex.BrowDirection * 0.0028;
+            y -= open * vertex.Jaw * speechJaw;
+            x += vertex.JawDirection * open * vertex.Jaw * 0.0022;
+            y += vertex.Cheeks * open * 0.0012;
+            if (attentive)
+                y += vertex.BrowWeight * 0.00055;
 
-                var browWeight = Math.Clamp(leftBrow + rightBrow, 0, 1);
-                y += Math.Clamp(browLift, -1, 1) * browWeight * 0.0052;
-                var inward = u < 0.484 ? 1 : -1;
-                x += Math.Clamp(browPinch, 0, 1) * browWeight * inward * 0.0028;
+            positions.Add(new Point3D(x, y, 0));
 
-                positions.Add(new Point3D(x, y, 0));
-
-                // Pull texture samples opposite the look direction. Independent
-                // eye fields add restrained convergence near the face while the
-                // dense local grid keeps the warp smooth at the sclera boundary.
-                var textureU = u
-                    - leftTargetX * 0.0080 * leftEye
-                    - rightTargetX * 0.0080 * rightEye;
-                var textureV = v
-                    - targetY * 0.0048 * leftEye
-                    - targetY * 0.0048 * rightEye;
-                textureCoordinates.Add(new System.Windows.Point(
-                    Math.Clamp(textureU, 0, 1),
-                    Math.Clamp(textureV, 0, 1)));
-            }
+            // Pull texture samples opposite the look direction. Independent
+            // eye fields add restrained convergence near the face while the
+            // dense local grid keeps the warp smooth at the sclera boundary.
+            var textureU = vertex.U
+                - leftTargetX * 0.0080 * vertex.LeftEye
+                - rightTargetX * 0.0080 * vertex.RightEye;
+            var textureV = vertex.V
+                - targetY * 0.0048 * vertex.LeftEye
+                - targetY * 0.0048 * vertex.RightEye;
+            textureCoordinates.Add(new System.Windows.Point(
+                Math.Clamp(textureU, 0, 1),
+                Math.Clamp(textureV, 0, 1)));
         }
 
         _mesh.Positions = positions;
@@ -178,60 +186,89 @@ public sealed class PortraitMeshRenderer
     }
 
     private void ApplySecondaryMotion(
-        double u,
-        double v,
+        in VertexProfile vertex,
         double timeSeconds,
         ref double x,
         ref double y)
     {
-        var edge = Math.Pow(Math.Clamp(Math.Abs(u - 0.5) * 2, 0, 1), 2.5);
-        var verticalEnvelope = SmoothStep(0.06, 0.28, v)
-            * (1 - SmoothStep(0.97, 1.0, v));
-        var faceAnchor = 1 - Gaussian(u, v, 0.49, 0.39, 0.20, 0.25) * 0.94;
-        var leftOuter = Gaussian(u, v, 0.15, 0.62, 0.25, 0.43) * edge;
-        var rightOuter = Gaussian(u, v, 0.84, 0.61, 0.25, 0.43) * edge;
-        var ponytail = Math.Clamp(
-            Gaussian(u, v, 0.58, 0.16, 0.23, 0.16)
-            + Gaussian(u, v, 0.76, 0.31, 0.25, 0.24) * 0.62,
-            0,
-            1);
-        var sideLocks = Math.Clamp(
-            Gaussian(u, v, 0.31, 0.46, 0.07, 0.18)
-            + Gaussian(u, v, 0.69, 0.45, 0.07, 0.18),
-            0,
-            1);
-        var earrings = Math.Clamp(
-            Gaussian(u, v, 0.377, 0.397, 0.030, 0.052)
-            + Gaussian(u, v, 0.622, 0.390, 0.030, 0.052),
-            0,
-            1);
-        var sleeveOrnaments = Math.Clamp(
-            Gaussian(u, v, 0.17, 0.79, 0.17, 0.22)
-            + Gaussian(u, v, 0.84, 0.79, 0.17, 0.22),
-            0,
-            1);
-
         var displacement = (
-            leftOuter * _leftHair.Value * 0.0041
-            + rightOuter * _rightHair.Value * 0.0046
-            + ponytail * _ponytail.Value * 0.0038
-            + sideLocks * (_leftHair.Value + _rightHair.Value) * 0.0008
-            + earrings * _accessories.Value * 0.0020
-            + sleeveOrnaments * _sleeves.Value * 0.0018)
-            * verticalEnvelope
-            * faceAnchor;
+            vertex.LeftOuter * _leftHair.Value * 0.0041
+            + vertex.RightOuter * _rightHair.Value * 0.0046
+            + vertex.Ponytail * _ponytail.Value * 0.0038
+            + vertex.SideLocks * (_leftHair.Value + _rightHair.Value) * 0.0008
+            + vertex.Earrings * _accessories.Value * 0.0020
+            + vertex.SleeveOrnaments * _sleeves.Value * 0.0018)
+            * vertex.VerticalEnvelope
+            * vertex.FaceAnchor;
         x += displacement;
 
-        y += leftOuter * _leftHair.Value
-            * Math.Sin(timeSeconds * 1.45 + v * 10.8) * 0.0010;
-        y += rightOuter * _rightHair.Value
-            * Math.Sin(timeSeconds * 1.38 + v * 11.4 + 1.1) * 0.00115;
-        y += ponytail * _ponytail.Value
-            * Math.Sin(timeSeconds * 1.18 + v * 12.6 + 0.5) * 0.00125;
-        y += earrings * _accessories.Value
-            * Math.Sin(timeSeconds * 1.9 + u * 7.0) * 0.00135;
-        y += sleeveOrnaments * _sleeves.Value
-            * Math.Sin(timeSeconds * 1.24 + u * 5.0) * 0.00065;
+        y += vertex.LeftOuter * _leftHair.Value
+            * Math.Sin(timeSeconds * 1.45 + vertex.V * 10.8) * 0.0010;
+        y += vertex.RightOuter * _rightHair.Value
+            * Math.Sin(timeSeconds * 1.38 + vertex.V * 11.4 + 1.1) * 0.00115;
+        y += vertex.Ponytail * _ponytail.Value
+            * Math.Sin(timeSeconds * 1.18 + vertex.V * 12.6 + 0.5) * 0.00125;
+        y += vertex.Earrings * _accessories.Value
+            * Math.Sin(timeSeconds * 1.9 + vertex.U * 7.0) * 0.00135;
+        y += vertex.SleeveOrnaments * _sleeves.Value
+            * Math.Sin(timeSeconds * 1.24 + vertex.U * 5.0) * 0.00065;
+    }
+
+    private VertexProfile[] BuildVertexProfiles()
+    {
+        var vertices = new VertexProfile[_uCoordinates.Length * _vCoordinates.Length];
+        var index = 0;
+        foreach (var v in _vCoordinates)
+        {
+            foreach (var u in _uCoordinates)
+            {
+                var edge = Math.Pow(Math.Clamp(Math.Abs(u - 0.5) * 2, 0, 1), 2.5);
+                var leftEye = Gaussian(u, v, LeftEyeU, LeftEyeV, 0.036, 0.020);
+                var rightEye = Gaussian(u, v, RightEyeU, RightEyeV, 0.036, 0.020);
+                var browWeight = Math.Clamp(
+                    Gaussian(u, v, LeftEyeU, 0.294, 0.052, 0.021)
+                    + Gaussian(u, v, RightEyeU, 0.291, 0.052, 0.021), 0, 1);
+                var jaw = Gaussian(u, v, 0.486, 0.423, 0.115, 0.075)
+                    * SmoothStep(0.385, 0.475, v);
+                var cheeks = Math.Clamp(
+                    Gaussian(u, v, 0.410, 0.375, 0.070, 0.055)
+                    + Gaussian(u, v, 0.563, 0.370, 0.070, 0.055), 0, 1);
+                var ponytail = Math.Clamp(
+                    Gaussian(u, v, 0.58, 0.16, 0.23, 0.16)
+                    + Gaussian(u, v, 0.76, 0.31, 0.25, 0.24) * 0.62, 0, 1);
+                var sideLocks = Math.Clamp(
+                    Gaussian(u, v, 0.31, 0.46, 0.07, 0.18)
+                    + Gaussian(u, v, 0.69, 0.45, 0.07, 0.18), 0, 1);
+                var earrings = Math.Clamp(
+                    Gaussian(u, v, 0.377, 0.397, 0.030, 0.052)
+                    + Gaussian(u, v, 0.622, 0.390, 0.030, 0.052), 0, 1);
+                var sleeveOrnaments = Math.Clamp(
+                    Gaussian(u, v, 0.17, 0.79, 0.17, 0.22)
+                    + Gaussian(u, v, 0.84, 0.79, 0.17, 0.22), 0, 1);
+
+                vertices[index++] = new VertexProfile(
+                    u,
+                    v,
+                    u - 0.5,
+                    AspectHeight * (0.5 - v),
+                    leftEye,
+                    rightEye,
+                    browWeight,
+                    u < 0.484 ? 1 : -1,
+                    jaw,
+                    Math.Sign(u - 0.486),
+                    cheeks,
+                    SmoothStep(0.06, 0.28, v) * (1 - SmoothStep(0.97, 1.0, v)),
+                    1 - Gaussian(u, v, 0.49, 0.39, 0.20, 0.25) * 0.94,
+                    Gaussian(u, v, 0.15, 0.62, 0.25, 0.43) * edge,
+                    Gaussian(u, v, 0.84, 0.61, 0.25, 0.43) * edge,
+                    ponytail,
+                    sideLocks,
+                    earrings,
+                    sleeveOrnaments);
+            }
+        }
+        return vertices;
     }
 
     private void BuildStaticMesh()
@@ -299,6 +336,27 @@ public sealed class PortraitMeshRenderer
 
     private static double Damp(double current, double target, double sharpness, double delta) =>
         current + (target - current) * (1 - Math.Exp(-sharpness * delta));
+
+    private readonly record struct VertexProfile(
+        double U,
+        double V,
+        double BaseX,
+        double BaseY,
+        double LeftEye,
+        double RightEye,
+        double BrowWeight,
+        double BrowDirection,
+        double Jaw,
+        double JawDirection,
+        double Cheeks,
+        double VerticalEnvelope,
+        double FaceAnchor,
+        double LeftOuter,
+        double RightOuter,
+        double Ponytail,
+        double SideLocks,
+        double Earrings,
+        double SleeveOrnaments);
 
     private sealed class SpringChannel(double initialValue)
     {

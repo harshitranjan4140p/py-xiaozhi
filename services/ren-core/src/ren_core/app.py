@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from websockets.exceptions import ConnectionClosed
@@ -30,6 +34,7 @@ from .models import (
     JobCreate,
     MemoryCreate,
     MonitorCreate,
+    ProfileEntryUpdate,
     SignalCreate,
     TimerCreate,
     WhatsAppConfiguration,
@@ -38,7 +43,9 @@ from .permissions import PermissionEngine
 from .persona import PersonaService
 from .preferences import AdultModeUpdate, PreferenceStore
 from .proactive import ProactiveIntelligenceService
+from .profile import UserProfileService
 from .research_director import ResearchDirector
+from .speech_quality import evaluate_corpus
 from .timers import TimerService
 from .tools import RenToolRouter
 from .xiaozhi import XiaoZhiManager
@@ -50,6 +57,7 @@ class Runtime:
         self.database = Database(settings.database_path)
         self.events = EventHub()
         self.memory = MemoryStore(self.database)
+        self.profile = UserProfileService(self.database)
         self.curator = MemoryCurator(
             self.database,
             self.memory,
@@ -116,11 +124,15 @@ class Runtime:
             files=self.files,
             company=self.company,
             agy=self.agy,
+            profile=self.profile,
         )
         self.xiaozhi = XiaoZhiManager(settings, self.events, self.tools)
         self.xiaozhi.set_conversation_observer(self._record_conversation_event)
         self.ambient = AmbientObserver(
-            self.events, self.curator, lambda role: self.tools._vision.get(role)
+            self.events,
+            self.proactive,
+            sensitive_processes=settings.proactive_speech.sensitive_processes,
+            interrupting_processes=settings.proactive_speech.interrupting_processes,
         )
         self.tools.ambient = self.ambient
         self.company.set_presence_notify(self.xiaozhi.notify_company_result)
@@ -146,9 +158,26 @@ class Runtime:
         self.xiaozhi.set_memory_disconnect_callback(self.curator.recover_claims)
         self.research.set_dispatch(self.xiaozhi.dispatch_research_mission)
         self.research.set_notifier(self._notify_research_finding)
+        self.research.set_opinion_recorder(self._record_researched_opinion)
         self.xiaozhi.set_research_ready_callback(self.research.wake)
         self.xiaozhi.set_research_disconnect_callback(self.research.recover_claims)
         self.events.set_tool_shell_ready_callback(self.jobs.wake)
+
+    async def _record_researched_opinion(self, finding: dict[str, Any]) -> None:
+        digest = hashlib.sha256(
+            str(finding["topic_id"]).encode("utf-8")
+        ).hexdigest()[:16]
+        evidence = [str(value) for value in finding.get("evidence", [])]
+        evidence.extend(str(value) for value in finding.get("source_urls", []))
+        await self.persona.record_opinion(
+            self.memory,
+            key=f"persona.opinion.researched.{digest}",
+            title=str(finding["title"]),
+            content=str(finding["position"]),
+            evidence=evidence,
+            actor="research",
+            confidence=float(finding.get("opinion_confidence", 0.5)),
+        )
 
     @property
     def active(self) -> bool:
@@ -239,6 +268,9 @@ class Runtime:
 
     async def stop(self) -> None:
         await self.prepare_shutdown()
+        await asyncio.gather(
+            self.integrations.close(), self.tools.close(), return_exceptions=True
+        )
 
     async def prepare_shutdown(self) -> dict[str, Any]:
         """Quiesce cloud/tool activity and archive memory before Shell exits."""
@@ -276,7 +308,7 @@ class Runtime:
             except Exception as exc:
                 errors.append(f"memory: {exc}")
             try:
-                await self.tools.close()
+                await self.tools.suspend()
             except Exception as exc:
                 errors.append(f"tools: {exc}")
             self._prepared_shutdown = True
@@ -350,7 +382,38 @@ class Runtime:
         try:
             if not getattr(self, "xiaozhi", None):
                 return
-            session = self.xiaozhi._sessions.get(AgentRole.PRESENCE)
+            policy = self.settings.proactive_speech
+            severity_scores = {
+                "info": 0.35, "low": 0.50, "medium": 0.72,
+                "high": 0.88, "critical": 1.0,
+            }
+            score = max(
+                severity_scores.get(str(alert.get("severity") or "info"), 0.0),
+                float(alert.get("speech_score") or 0.0),
+            )
+            activity = self.events.desktop_activity(limit=4)
+            reason = self.ambient.interruption_context(activity) or "allowed"
+            hour = datetime.now(ZoneInfo(self.settings.timezone)).hour
+            start, end = policy.quiet_start_hour, policy.quiet_end_hour
+            quiet = start <= hour < end if start < end else hour >= start or hour < end
+            if not policy.enabled:
+                reason = "disabled"
+            elif quiet and str(alert.get("severity")) != "critical":
+                reason = "quiet-hours"
+            elif "message" in str(alert.get("title") or "").casefold():
+                reason = "private-message"
+            elif score < policy.minimum_score:
+                reason = "below-threshold"
+            await self.events.broadcast({
+                "type": "proactive.speech_decision",
+                "payload": {
+                    "alert_id": alert.get("id"), "spoken": reason == "allowed",
+                    "score": score, "threshold": policy.minimum_score, "reason": reason,
+                },
+            })
+            if reason != "allowed":
+                return
+            session = self.xiaozhi.sessions.get(AgentRole.PRESENCE)
             if not session:
                 return
             title = str(alert.get("title") or "")
@@ -824,6 +887,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def proactive_status() -> dict[str, Any]:
         return await runtime.proactive.status()
 
+    @app.get("/api/v1/profile")
+    async def profile_entries(category: str = "") -> dict[str, Any]:
+        return await runtime.profile.list(category)
+
+    @app.put("/api/v1/profile")
+    async def profile_set(update: ProfileEntryUpdate) -> dict[str, Any]:
+        return await runtime.profile.set(
+            update.category, update.key, update.value,
+            aliases=update.aliases, actor="user-api", confirmed=update.confirmed,
+            expires_at=update.expires_at.isoformat() if update.expires_at else None,
+        )
+
+    @app.delete("/api/v1/profile/{category}/{key}")
+    async def profile_remove(category: str, key: str) -> dict[str, Any]:
+        return {"removed": await runtime.profile.remove(category, key, actor="user-api")}
+
+    @app.get("/api/v1/speech/diagnostics")
+    async def speech_diagnostics() -> dict[str, Any]:
+        return await runtime.profile.speech_diagnostics()
+
+    @app.post("/api/v1/speech/evaluate")
+    async def speech_evaluate(corpus: list[dict[str, Any]]) -> dict[str, Any]:
+        return evaluate_corpus(corpus)
+
     @app.get("/api/v1/research/status")
     async def research_status() -> dict[str, Any]:
         return await runtime.research.status()
@@ -1124,8 +1211,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         async def receive_audio() -> None:
             while True:
-                frame = await websocket.receive_bytes()
-                await runtime.xiaozhi.send_audio(role, frame)
+                incoming = await websocket.receive()
+                frame = incoming.get("bytes")
+                if frame is not None:
+                    await runtime.xiaozhi.send_audio(role, frame)
+                    continue
+                text = incoming.get("text")
+                if text:
+                    try:
+                        control = json.loads(text)
+                    except (TypeError, json.JSONDecodeError):
+                        continue
+                    if control.get("type") == "local.wake":
+                        runtime.xiaozhi.authorize_local_wake(
+                            role, str(control.get("keyword") or "Ren")
+                        )
 
         async def send_audio() -> None:
             while True:

@@ -25,6 +25,18 @@
              Link="libwebrtc_apm.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\external\py-xiaozhi\LICENSE"
              Link="licenses\py-xiaozhi-MIT.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Audio\wake_word_worker.py"
+             Link="wake\wake_word_worker.py" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\assets\wake\ren_keywords.txt"
+             Link="wake\models\en\ren_keywords.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\external\py-xiaozhi\models\en\encoder.onnx"
+             Link="wake\models\en\encoder.onnx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\external\py-xiaozhi\models\en\decoder.onnx"
+             Link="wake\models\en\decoder.onnx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\external\py-xiaozhi\models\en\joiner.onnx"
+             Link="wake\models\en\joiner.onnx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\external\py-xiaozhi\models\en\tokens.txt"
+             Link="wake\models\en\tokens.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\config\personas\presence.md" Link="personas\presence.md" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\config\personas\operator.md" Link="personas\operator.md" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\config\personas\memory.md" Link="personas\memory.md" CopyToOutputDirectory="PreserveNewest" />

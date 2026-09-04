@@ -296,7 +296,15 @@ class ProactiveIntelligenceService:
                 title=f"{monitor['name']}: {signal['title']}",
                 summary=signal["summary"],
             )
-        if _SEVERITY[signal["severity"]] >= _SEVERITY[SignalSeverity.HIGH.value]:
+        evidence = signal.get("evidence") or {}
+        useful_desktop_signal = (
+            signal.get("source") == "desktop"
+            and float(evidence.get("usefulness_score") or 0.0) >= 0.82
+        )
+        if (
+            _SEVERITY[signal["severity"]] >= _SEVERITY[SignalSeverity.HIGH.value]
+            or useful_desktop_signal
+        ):
             await self._create_alert(
                 signal=signal,
                 rule=None,
@@ -395,7 +403,15 @@ class ProactiveIntelligenceService:
         await self.events.broadcast({"type": "proactive.alert", "payload": alert})
         if self.alert_callback:
             try:
-                await self.alert_callback(alert)
+                # Keep the callback field transient: it informs whether Ren may
+                # speak, while the durable alert remains privacy-minimal. The
+                # originating redacted signal retains its numeric audit evidence.
+                evidence = signal.get("evidence") or {}
+                callback_alert = {
+                    **alert,
+                    "speech_score": float(evidence.get("usefulness_score") or 0.0),
+                }
+                await self.alert_callback(callback_alert)
             except Exception:
                 pass
         if self.events.connected_tool_shells:
@@ -532,6 +548,7 @@ class ProactiveIntelligenceService:
         defaults = (
             ("New Gmail messages", ["gmail"], 30),
             ("New WhatsApp messages", ["whatsapp"], 30),
+            ("Useful desktop situations", ["desktop"], 900),
         )
         now = datetime.now(UTC).isoformat()
         for name, sources, cooldown in defaults:

@@ -26,7 +26,7 @@ It does not copy a film character's artwork or voice.
   closed instead of executing code on the host.
 - Persistent local timers with sound, a long-lived visible alert, cancellation,
   and optional Presence speech.
-- No local LLM, speech model, vision model, or image model runs while Ren is in
+- No local LLM, full-speech ASR, vision model, or image model runs while Ren is in
   use.
 
 ## First-time installation
@@ -185,8 +185,12 @@ voice path now retries automatically and restores the XiaoZhi listening state.
 Normal XiaoZhi connection closures are handled as reconnects and no longer tear
 down Ren's local microphone WebSocket after the first utterance.
 
-Ren does not apply an Indian-accent voice transform or run a second local speech
-recognizer. Audio and transcription remain on the existing XiaoZhi route.
+Ren does not apply an Indian-accent voice transform or run a second full-speech
+recognizer. A small local sherpa-onnx keyword spotter listens only for `Ren`; it
+keeps a two-second RAM-only pre-roll and releases audio to the existing XiaoZhi
+transcription route only after a wake. Indian English, Hindi, and Hinglish routing,
+explicit vocabulary aliases, language/confidence metadata, and aggregate WER
+evaluation are handled by Ren Core.
 
 ### Optional archived 3D experiment
 

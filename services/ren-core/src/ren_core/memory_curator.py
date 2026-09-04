@@ -94,7 +94,7 @@ class MemoryCurator:
             return identifier
         return None
 
-    async def claim(self, *, limit: int = 4) -> dict[str, Any]:
+    async def claim(self, *, limit: int = 8) -> dict[str, Any]:
         limit = max(1, min(int(limit), 8))
         async with self._lock:
             existing = await self.db.fetch_all(
@@ -140,10 +140,20 @@ class MemoryCurator:
                         f"SELECT * FROM memory_inbox WHERE id IN ({','.join('?' for _ in rows)}) ORDER BY created_at ASC",
                         tuple(row["id"] for row in rows),
                     )
-        items = [item for row in rows if (item := await self._hydrate(row)) is not None]
+        items: list[dict[str, Any]] = []
+        unavailable_ids: list[str] = []
+        for row in rows:
+            item = await self._hydrate(row)
+            if item is None:
+                unavailable_ids.append(str(row["id"]))
+            else:
+                items.append(item)
+        if unavailable_ids:
+            await self._complete_unavailable(unavailable_ids)
         return {
             "state": "claimed" if items else "idle",
             "items": items,
+            "skipped_ids": unavailable_ids,
             "instructions": (
                 "Extract only durable, source-grounded facts. Use ren.memory.propose "
                 "with stable subject/memory_key slots, then complete every inbox id. "
@@ -213,8 +223,29 @@ class MemoryCurator:
         rows = await self.db.fetch_all(
             "SELECT state, COUNT(*) AS count FROM memory_inbox GROUP BY state"
         )
+        counts = {str(row["state"]): int(row["count"]) for row in rows}
+        oldest = await self.db.fetch_one(
+            """
+            SELECT created_at FROM memory_inbox
+            WHERE state IN ('pending', 'notified', 'claimed')
+            ORDER BY created_at ASC LIMIT 1
+            """
+        )
+        oldest_at = str(oldest["created_at"]) if oldest is not None else None
+        parsed_oldest = self._parse_time(oldest_at)
+        oldest_age_seconds = (
+            max(0.0, (datetime.now(UTC) - parsed_oldest).total_seconds())
+            if parsed_oldest is not None
+            else None
+        )
+        backlog = sum(counts.get(state, 0) for state in ("pending", "notified", "claimed"))
         return {
-            "counts": {str(row["state"]): int(row["count"]) for row in rows},
+            "counts": counts,
+            "backlog": backlog,
+            "batch_size": 8,
+            "oldest_unresolved_at": oldest_at,
+            "oldest_unresolved_age_seconds": oldest_age_seconds,
+            "needs_attention": counts.get("failed", 0) > 0,
             "briefing_path": str(self.briefing_path),
         }
 
@@ -371,6 +402,51 @@ class MemoryCurator:
                 "metadata": source.metadata,
             },
         }
+
+    async def _complete_unavailable(self, ids: list[str]) -> int:
+        """Resolve claims whose privacy-filtered source no longer exists.
+
+        A forgotten or expired source must not strand the single-flight curator
+        queue. The inbox reference is retained as an audit trail, but no source
+        content is recovered or copied.
+        """
+
+        clean_ids = self._clean_ids(ids)
+        if not clean_ids:
+            return 0
+        now = datetime.now(UTC).isoformat()
+        placeholders = ",".join("?" for _ in clean_ids)
+        changed = await self.db.execute(
+            f"""
+            UPDATE memory_inbox
+            SET state = 'completed', completed_at = ?,
+                curator_note = 'Source memory is unavailable; safely skipped',
+                error = '', updated_at = ?
+            WHERE id IN ({placeholders}) AND state = 'claimed'
+            """,
+            (now, now, *clean_ids),
+        )
+        if changed:
+            await self.db.audit(
+                "memory-curator",
+                "memory.unavailable_sources_skipped",
+                None,
+                {"ids": clean_ids, "count": changed},
+            )
+            self._wake.set()
+        return changed
+
+    @staticmethod
+    def _parse_time(value: Any) -> datetime | None:
+        if value is None:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
 
     @staticmethod
     def _clean_ids(ids: list[str]) -> list[str]:

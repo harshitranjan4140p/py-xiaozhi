@@ -129,3 +129,56 @@ async def test_research_requires_independent_public_sources(tmp_path: Path) -> N
             novelty=0.8,
             source_urls=["http://127.0.0.1/private", "https://example.com/only"],
         )
+
+
+@pytest.mark.asyncio
+async def test_opinion_gap_is_deduplicated_promoted_and_reported(tmp_path: Path) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    memory = MemoryStore(database)
+    director = ResearchDirector(
+        database,
+        memory,
+        EventHub(),
+        CapturingProactive(),  # type: ignore[arg-type]
+        ResearchSettings(topics=(), notification_threshold=0.99),
+        tmp_path / "briefing.md",
+    )
+    promoted: list[dict[str, Any]] = []
+    notified: list[dict[str, Any]] = []
+
+    async def record(finding: dict[str, Any]) -> None:
+        promoted.append(finding)
+
+    async def notify(finding: dict[str, Any]) -> bool:
+        notified.append(finding)
+        return True
+
+    director.set_opinion_recorder(record)
+    director.set_notifier(notify)
+    first = await director.request_opinion("Whether local-first AI memory is preferable")
+    duplicate = await director.request_opinion("Whether local-first AI memory is preferable")
+    assert first["queued"] is True
+    assert duplicate["deduplicated"] is True
+    assert await director.list_topics() == []  # one-shot requests are not watch topics
+
+    claim = await director.claim()
+    mission = claim["mission"]
+    assert mission["reason"] == "opinion-gap"
+    result = await director.complete(
+        mission["id"],
+        title="Local-first memory preserves control",
+        summary="Independent sources support local retention for user control while documenting the tradeoffs of synchronization and recovery.",
+        why_it_matters="It determines Ren's memory architecture.",
+        position="Ren prefers local-first memory with encrypted, explicit backups because control and inspectability outweigh synchronization convenience.",
+        opinion_confidence=0.82,
+        confidence=0.84,
+        relevance=0.95,
+        novelty=0.40,
+        source_urls=["https://example.com/local-first", "https://example.org/privacy"],
+        evidence=["One source documents local ownership.", "Another documents backup tradeoffs."],
+        tags=["local-first", "memory"],
+    )
+    assert promoted == [result["finding"]]
+    assert notified[0]["id"] == result["finding"]["id"]
+    assert notified[0]["notification_reason"] == "opinion-gap"

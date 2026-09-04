@@ -90,13 +90,16 @@ def test_prepare_shutdown_is_idempotent(tmp_path: Path) -> None:
 
 def test_paused_core_is_reactivated_for_a_new_shell(tmp_path: Path) -> None:
     settings = Settings(data_dir=tmp_path)
-    with TestClient(create_app(settings)) as client:
+    app = create_app(settings)
+    with TestClient(app) as client:
         before = client.get("/health")
         assert before.json()["runtime"]["active"] is True
 
         stopped = client.post("/api/v1/runtime/prepare-shutdown")
         assert stopped.status_code == 200
         assert client.get("/health").json()["runtime"]["active"] is False
+        assert app.state.runtime.tools.github._client.is_closed is False
+        assert app.state.runtime.integrations.whatsapp._client.is_closed is False
 
         resumed = client.post("/api/v1/runtime/ensure-active")
         assert resumed.status_code == 200
@@ -112,3 +115,6 @@ def test_paused_core_is_reactivated_for_a_new_shell(tmp_path: Path) -> None:
         again = client.post("/api/v1/runtime/ensure-active")
         assert again.status_code == 200
         assert again.json()["reactivated"] is False
+
+    assert app.state.runtime.tools.github._client.is_closed is True
+    assert app.state.runtime.integrations.whatsapp._client.is_closed is True

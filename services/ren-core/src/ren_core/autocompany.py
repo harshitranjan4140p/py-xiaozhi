@@ -457,7 +457,7 @@ class CompanyService:
             return {"stack": "python", "verify": "pytest -q" if (root / "tests").exists() else "python -m compileall -q ."}
         if (root / "package.json").exists():
             return {"stack": "node", "verify": "npm run test --if-present"}
-        if list(root.glob("*.sln")) or list(root.glob("*.csproj")):
+        if list(root.glob("*.sln")) or list(root.glob("*.slnx")) or list(root.glob("*.csproj")):
             return {"stack": "dotnet", "verify": "dotnet build"}
         if (root / "Makefile").exists():
             return {"stack": "make", "verify": "make test"}
@@ -512,7 +512,7 @@ class CompanyService:
                 "summary": "",
                 "error": "project is not a git repository; register a git project for edits",
             }
-        git_ok = self._git(root, "status", "--porcelain")
+        git_ok = await asyncio.to_thread(self._git, root, "status", "--porcelain")
         if not git_ok["ok"]:
             return {
                 "state": "failed",
@@ -521,9 +521,28 @@ class CompanyService:
                 "error": f"git unavailable in project: {git_ok['output'][:200]}",
             }
         dirty = bool(git_ok["output"].strip())
+        if dirty:
+            error = (
+                "project has uncommitted changes; the quality loop will not mix "
+                "autonomous edits with user work"
+            )
+            await self._register_project_error(project["id"])
+            await self._record_cycle(
+                f"quality-{stage}",
+                f"{project['name']} ({stage})",
+                project["id"],
+                {"state": "failed", "summary": "preflight stopped", "error": error},
+            )
+            return {
+                "state": "failed",
+                "kind": f"quality-{stage}",
+                "summary": "preflight stopped",
+                "error": error,
+                "branch": "",
+            }
         cycle_id = uuid.uuid4().hex[:12]
         branch = f"ren-improve/{cycle_id}"
-        created = self._git(root, "checkout", "-b", branch)
+        created = await asyncio.to_thread(self._git, root, "checkout", "-b", branch)
         if not created["ok"]:
             return {
                 "state": "failed",
@@ -549,28 +568,43 @@ class CompanyService:
         ok = bool(result.get("ok"))
         verify_result = {"ok": None, "output": ""}
         if ok:
-            verify_result = self._run_verify(root, verify)
-        diff = self._git(root, "diff", "--stat", "HEAD")
-        status = self._git(root, "status", "--porcelain")
+            verify_result = await asyncio.to_thread(self._run_verify, root, verify)
+        diff = await asyncio.to_thread(self._git, root, "diff", "--stat", "HEAD")
+        status = await asyncio.to_thread(self._git, root, "status", "--porcelain")
         changed = status["ok"] and bool(status["output"].strip())
-        if ok and verify_result["ok"] is not False and changed:
-            self._git(root, "add", "-A")
-            self._git(root, "commit", "-m", f"ren-improve({stage}): quality cycle {cycle_id}")
+        commit_error = ""
+        ready_to_commit = ok and verify_result["ok"] is not False and changed
+        if ready_to_commit:
+            staged = await asyncio.to_thread(self._git, root, "add", "-A")
+            if not staged["ok"]:
+                commit_error = f"git add failed: {staged['output'][:300]}"
+            else:
+                committed = await asyncio.to_thread(
+                    self._git,
+                    root,
+                    "commit",
+                    "-m",
+                    f"ren-improve({stage}): quality cycle {cycle_id}",
+                )
+                if not committed["ok"]:
+                    commit_error = f"git commit failed: {committed['output'][:300]}"
+        if ready_to_commit and not commit_error:
             state, error, summary = "completed", "", f"changes on branch {branch}: {diff['output'][:400]}"
             await self.db.execute(
                 "UPDATE company_projects SET consecutive_errors = 0, state = 'active' WHERE id = ?",
                 (project["id"],),
             )
         else:
-            self._git(root, "checkout", "-")
-            self._git(root, "branch", "-D", branch)
-            if not ok:
+            if commit_error:
+                error = commit_error
+            elif not ok:
                 error = result.get("error") or "agy run failed"
             elif verify_result["ok"] is False:
                 error = f"verification failed: {verify_result['output'][:300]}"
             else:
                 error = "no changes produced"
-            state, summary = "failed", "branch rolled back"
+            state = "failed"
+            summary = f"failed work retained on {branch} for inspection"
             await self._register_project_error(project["id"])
         now = datetime.now(UTC).isoformat()
         await self.db.execute(
@@ -583,18 +617,18 @@ class CompanyService:
                 "state": state,
                 "summary": summary,
                 "error": error,
-                "diff": {"branch": branch, "stat": diff["output"][:800]} if state == "completed" else {},
+                "diff": {"branch": branch, "stat": diff["output"][:800]},
                 "usage": result.get("usage", {}),
             },
-            branch=branch if state == "completed" else "",
+            branch=branch,
         )
         if self._presence_notify is not None:
             await self._presence_notify(
                 f"Project quality cycle on {project['name']}: {summary[:240]}"
                 if state == "completed"
-                else f"Project quality cycle on {project['name']} failed and was rolled back: {error[:240]}"
+                else f"Project quality cycle on {project['name']} failed; work remains on {branch}: {error[:180]}"
             )
-        return {"state": state, "kind": f"quality-{stage}", "branch": branch if state == "completed" else ""}
+        return {"state": state, "kind": f"quality-{stage}", "branch": branch}
 
     def _run_verify(self, root: Path, verify: str) -> dict[str, Any]:
         if not verify.strip():

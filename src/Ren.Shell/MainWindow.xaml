@@ -54,14 +54,14 @@
                         <ScaleTransform x:Name="MouthShapeScale" ScaleX="1" ScaleY="1" />
                     </Grid.RenderTransform>
 
-                    <Grid x:Name="MouthCavity" Width="50" Height="17"
+                    <Grid x:Name="MouthCavity" Width="52" Height="23"
                           HorizontalAlignment="Center" VerticalAlignment="Center"
                           Opacity="0" ClipToBounds="True"
                           RenderTransformOrigin="0.5,0.5">
                         <Grid.RenderTransform>
                             <ScaleTransform x:Name="MouthCavityScale" ScaleX="0.7" ScaleY="0.08" />
                         </Grid.RenderTransform>
-                        <Border CornerRadius="9">
+                        <Border CornerRadius="12">
                             <Border.Background>
                                 <RadialGradientBrush Center="0.5,0.35" GradientOrigin="0.5,0.35"
                                                      RadiusX="0.68" RadiusY="0.92">

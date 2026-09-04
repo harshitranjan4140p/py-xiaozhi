@@ -13,9 +13,12 @@ cloud agents:
   scored findings and evolving provisional positions for Presence.
 
 Google ADK coordinates work without becoming another conversational model.
-Ren deliberately runs no local LLM, VLM, ASR, or neural TTS model. Windows'
-built-in speech engine is used only to carry short private prompts to the silent
-Operator, Memory, and Research agents; that audio is not played to the user.
+Presence uses continuous conversational listening by default, without requiring
+a wake word. An optional local sherpa-onnx keyword gate remains available through
+`REN_WAKE_WORD_ENABLED=true`, but is disabled in the normal configuration. Ren
+runs no local LLM, VLM, full-speech ASR, or neural TTS model. Windows' built-in speech engine is used only
+to carry short private prompts to the silent Operator, Memory, and Research agents;
+that audio is not played to the user.
 
 ## Current architecture
 
@@ -127,7 +130,8 @@ bounded packet across profile, knowledge, episode, procedure, and commitment
 views, plus relevant durable jobs and an explicitly volatile recent desktop
 activity provider and the durable cited Research ledger. Stable fact slots preserve contradictions as
 supersession lineage; feedback, revision history, and explicit rollback keep
-corrections inspectable and reversible. No local model is used. XiaoZhi cloud
+corrections inspectable and reversible. No local generative model is used for
+memory. XiaoZhi cloud
 memory should remain disabled for all four agents.
 
 Ren has a persistent personality rather than a neutral voice. Her Presence role
@@ -139,7 +143,8 @@ through conversation or cited Research evidence with the full supersession
 trail. A deterministic local mood engine drifts with conversation turns, job
 outcomes, timers, and research findings, decays toward a calm baseline, and is
 exposed through `ren.context.query` so her tone reflects how the day is going
-without ever announcing mood state unprompted. No local model is used.
+without ever announcing mood state unprompted. No local generative model is used
+for personality or mood.
 
 An evidence-preserving growth loop learns direct statements such as “remember
 that”, “call me”, and clear preferences, plus verified successes and failures
@@ -154,6 +159,6 @@ The Control Center's **Experience** tab contains a local adult-conversation
 preference. It defaults to enabled for the user's self-attested age of 19 and is
 protected for the current Windows account. It changes conversational tone only
 where the connected XiaoZhi model allows it; it does not grant new browser,
-filesystem, system, or network permissions. No local model is installed or
-downloaded by Ren.
+filesystem, system, or network permissions. It does not install or select a
+separate local generative model.
 

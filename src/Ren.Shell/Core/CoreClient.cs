@@ -20,6 +20,8 @@ public sealed class CoreClient : IAsyncDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private readonly SemaphoreSlim _eventSendLock = new(1, 1);
     private readonly SemaphoreSlim _toolDispatchLock = new(1, 1);
+    private readonly object _toolTasksLock = new();
+    private readonly HashSet<Task> _toolTasks = [];
     private ClientWebSocket? _events;
     private Task? _eventLoop;
     private Task? _desktopActivityLoop;
@@ -34,6 +36,13 @@ public sealed class CoreClient : IAsyncDisposable
         var configured = Environment.GetEnvironmentVariable("REN_CORE_URL")
             ?? "http://127.0.0.1:8765";
         BaseUri = new Uri(configured.TrimEnd('/') + "/");
+        if (!BaseUri.IsLoopback
+            || (BaseUri.Scheme != Uri.UriSchemeHttp && BaseUri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new InvalidOperationException(
+                "REN_CORE_URL must be a loopback-only HTTP(S) URL. "
+                + "The Shell tool bridge must never connect to a remote Core.");
+        }
         _http = new HttpClient { BaseAddress = BaseUri, Timeout = TimeSpan.FromSeconds(20) };
     }
 
@@ -306,7 +315,8 @@ public sealed class CoreClient : IAsyncDisposable
                 // mid-job. Tool executions stay serialized among themselves.
                 var requestId = message.RequestId;
                 var requestPayload = message.Payload;
-                _ = Task.Run(() => ExecuteToolRequestAsync(requestId, requestPayload));
+                TrackToolRequest(Task.Run(
+                    () => ExecuteToolRequestAsync(requestId, requestPayload)));
             }
             else
             {
@@ -318,7 +328,14 @@ public sealed class CoreClient : IAsyncDisposable
     private async Task ExecuteToolRequestAsync(string requestId, JsonElement payload)
     {
         object reply;
-        await _toolDispatchLock.WaitAsync(CancellationToken.None);
+        try
+        {
+            await _toolDispatchLock.WaitAsync(_shutdown.Token);
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
+            return;
+        }
         try
         {
             try
@@ -353,6 +370,21 @@ public sealed class CoreClient : IAsyncDisposable
             // A closed socket is reported through the normal reconnect path;
             // Ren Core times out the pending request and retries the job.
         }
+    }
+
+    private void TrackToolRequest(Task task)
+    {
+        lock (_toolTasksLock)
+            _toolTasks.Add(task);
+        _ = task.ContinueWith(
+            completed =>
+            {
+                lock (_toolTasksLock)
+                    _toolTasks.Remove(completed);
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private async Task SendEventAsync(object value, CancellationToken cancellationToken)
@@ -405,7 +437,10 @@ public sealed class CoreClient : IAsyncDisposable
                 // Accessibility can be temporarily unavailable for elevated,
                 // secure, or closing windows. The next sample retries locally.
             }
-            try { await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken); }
+            // Keep local awareness close to conversational speed. Payloads are
+            // still deduplicated and only cross the socket on focus changes or
+            // the 15-second heartbeat, so this does not create network churn.
+            try { await Task.Delay(TimeSpan.FromMilliseconds(400), cancellationToken); }
             catch (OperationCanceledException) { return; }
         }
     }
@@ -414,7 +449,20 @@ public sealed class CoreClient : IAsyncDisposable
     {
         _shutdown.Cancel();
         if (_events?.State == WebSocketState.Open)
-            await _events.CloseAsync(WebSocketCloseStatus.NormalClosure, "Ren closing", CancellationToken.None);
+        {
+            try
+            {
+                await _events.CloseAsync(
+                    WebSocketCloseStatus.NormalClosure,
+                    "Ren closing",
+                    CancellationToken.None);
+            }
+            catch
+            {
+                // A peer may disappear between the state check and close frame.
+                // Local cleanup and in-flight tool draining must still continue.
+            }
+        }
         if (_eventLoop is not null)
         {
             try { await _eventLoop; } catch (OperationCanceledException) { }
@@ -422,6 +470,14 @@ public sealed class CoreClient : IAsyncDisposable
         if (_desktopActivityLoop is not null)
         {
             try { await _desktopActivityLoop; } catch (OperationCanceledException) { }
+        }
+        Task[] activeToolTasks;
+        lock (_toolTasksLock)
+            activeToolTasks = [.. _toolTasks];
+        if (activeToolTasks.Length > 0)
+        {
+            try { await Task.WhenAll(activeToolTasks); }
+            catch { /* Tool failures are converted to tool.result payloads. */ }
         }
         _events?.Dispose();
         _eventSendLock.Dispose();

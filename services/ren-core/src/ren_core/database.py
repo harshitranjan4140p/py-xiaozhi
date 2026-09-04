@@ -23,7 +23,7 @@ class Database:
         # a transaction".
         connection.isolation_level = None
         connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute("PRAGMA busy_timeout = 10000")
         try:
             yield connection
             connection.commit()
@@ -39,6 +39,9 @@ class Database:
 
     def _initialize_sync(self) -> None:
         with self.connect() as db:
+            # WAL is persistent database state. Setting it once at startup
+            # avoids a locking pragma on every short-lived read connection.
+            db.execute("PRAGMA journal_mode = WAL")
             db.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS jobs (
@@ -232,6 +235,46 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS proactive_alerts_fingerprint
                 ON proactive_alerts(fingerprint, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS user_profile_entries (
+                    category TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    aliases_json TEXT NOT NULL DEFAULT '[]',
+                    confirmed INTEGER NOT NULL DEFAULT 1,
+                    source TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    version INTEGER NOT NULL DEFAULT 1,
+                    expires_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(category, key)
+                );
+
+                CREATE TABLE IF NOT EXISTS user_profile_revisions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    category TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    snapshot_json TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS speech_metrics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    accepted INTEGER NOT NULL,
+                    provider TEXT NOT NULL,
+                    language TEXT NOT NULL,
+                    confidence REAL,
+                    latency_ms REAL,
+                    normalized INTEGER NOT NULL DEFAULT 0,
+                    wake_variant TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS speech_metrics_recent
+                ON speech_metrics(created_at DESC);
 
                 CREATE TABLE IF NOT EXISTS research_topics (
                     id TEXT PRIMARY KEY,
