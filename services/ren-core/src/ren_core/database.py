@@ -451,6 +451,75 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS memory_inbox_state_created
                 ON memory_inbox(state, created_at);
+
+                CREATE TABLE IF NOT EXISTS graph_nodes (
+                    id TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    node_type TEXT NOT NULL,
+                    properties_json TEXT NOT NULL DEFAULT '{}',
+                    source_role TEXT NOT NULL DEFAULT 'system',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS graph_nodes_type
+                ON graph_nodes(node_type);
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS graph_nodes_fts USING fts5(
+                    node_id UNINDEXED,
+                    label,
+                    node_type,
+                    properties,
+                    tokenize='unicode61'
+                );
+
+                CREATE TABLE IF NOT EXISTS graph_edges (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source_id TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE CASCADE,
+                    target_id TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE CASCADE,
+                    relation TEXT NOT NULL,
+                    weight REAL NOT NULL DEFAULT 1.0,
+                    properties_json TEXT NOT NULL DEFAULT '{}',
+                    source_role TEXT NOT NULL DEFAULT 'system',
+                    created_at TEXT NOT NULL,
+                    UNIQUE(source_id, target_id, relation)
+                );
+
+                CREATE INDEX IF NOT EXISTS graph_edges_source
+                ON graph_edges(source_id);
+
+                CREATE INDEX IF NOT EXISTS graph_edges_target
+                ON graph_edges(target_id);
+
+                CREATE TABLE IF NOT EXISTS graph_lessons (
+                    id TEXT PRIMARY KEY,
+                    topic TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    note TEXT NOT NULL,
+                    context_json TEXT NOT NULL DEFAULT '{}',
+                    source_role TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS graph_lessons_topic
+                ON graph_lessons(topic);
+
+                CREATE TABLE IF NOT EXISTS custom_skills (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    description TEXT NOT NULL,
+                    runtime TEXT NOT NULL DEFAULT 'python',
+                    code TEXT NOT NULL,
+                    parameters_schema_json TEXT NOT NULL DEFAULT '{}',
+                    dependencies_json TEXT NOT NULL DEFAULT '[]',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    source_role TEXT NOT NULL DEFAULT 'operator',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS custom_skills_enabled
+                ON custom_skills(enabled);
                 """
             )
 
@@ -559,6 +628,14 @@ class Database:
                            replace(replace(tags_json, '[', ''), ']', '')
                     FROM memories
                     WHERE status = 'active'
+                    """
+                )
+                db.execute("DELETE FROM graph_nodes_fts")
+                db.execute(
+                    """
+                    INSERT INTO graph_nodes_fts(node_id, label, node_type, properties)
+                    SELECT id, label, node_type, properties_json
+                    FROM graph_nodes
                     """
                 )
                 db.execute(

@@ -32,6 +32,7 @@ class PermissionEngine:
         "ren.clipboard.read",
         "ren.time.",
         "ren.tools.",
+        "ren.agents.",
         "ren.capabilities.status",
         "ren.capabilities.assess",
         "ren.sandbox.status",
@@ -44,12 +45,21 @@ class PermissionEngine:
         "ren.gmail.messages",
         "ren.whatsapp.status",
         "ren.whatsapp.messages",
+        "ren.telegram.status",
         "ren.codex.status",
         "ren.codex.runs",
         "ren.agy.status",
         "ren.company.status",
         "ren.company.consensus",
         "ren.company.projects.list",
+        "ren.graph.query",
+        "ren.graph.neighborhood",
+        "ren.graph.status",
+        "ren.graph.report",
+        "ren.graph.visualize",
+        "ren.skills.list",
+        "ren.skills.inspect",
+        "ren.system.search_packages",
     )
     VISUAL_PREFIXES = ("ren.overlay.", "ren.avatar.")
     REVERSIBLE_PREFIXES = (
@@ -73,6 +83,11 @@ class PermissionEngine:
         "ren.monitor.acknowledge",
         "ren.gmail.poll",
         "ren.whatsapp.poll",
+        "ren.graph.plant",
+        "ren.graph.lessons",
+        "ren.graph.extract",
+        "ren.skills.create",
+        "ren.skills.delete",
     )
     EXTERNAL_PREFIXES = (
         "ren.files.delete",
@@ -84,6 +99,8 @@ class PermissionEngine:
         "ren.sandbox.run",
         "ren.gmail.send",
         "ren.whatsapp.send",
+        "ren.telegram.send",
+        "ren.skill.",
     )
     EXTERNAL_TOOLS = {
         "ren.codex.run",
@@ -92,6 +109,8 @@ class PermissionEngine:
         "ren.capabilities.ensure",
         "ren.agy.run",
         "ren.company.cycle.run",
+        "ren.system.install",
+        "ren.skills.run",
     }
 
     def __init__(self, settings: PermissionSettings) -> None:

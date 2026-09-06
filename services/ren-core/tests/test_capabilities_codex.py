@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -67,6 +68,7 @@ def test_codex_runs_remain_read_only_despite_run_name_prefix() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("git"), reason="git executable not found")
 async def test_self_edit_preserves_dirty_user_change_and_can_rollback(
     tmp_path: Path,
 ) -> None:

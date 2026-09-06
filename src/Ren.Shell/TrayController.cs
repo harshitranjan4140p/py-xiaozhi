@@ -16,7 +16,7 @@ public sealed class TrayController : IDisposable
         menu.Items.Add("Show Ren", null, (_, _) => main.Dispatcher.Invoke(main.RevealCompanion));
         menu.Items.Add("Hide Ren", null, (_, _) => main.Dispatcher.InvokeAsync(main.HideCompanionAsync));
         menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem(
-            "Visibility hotkey: Win+Shift+F10 | Overlay clear: Escape") { Enabled = false });
+            "Visibility hotkey: F10 | Overlay clear: Escape") { Enabled = false });
         menu.Items.Add("Restore bottom-right position", null, (_, _) => main.Dispatcher.Invoke(main.ResetPosition));
         menu.Items.Add("Clear overlay", null, (_, _) => overlay.Dispatcher.Invoke(overlay.Clear));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());

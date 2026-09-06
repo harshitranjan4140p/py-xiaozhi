@@ -56,6 +56,13 @@ owns_microphone = false
 owns_speaker = false
 silent = true
 
+[telegram]
+# Run configure-telegram.bat to save the BotFather token outside this file.
+# Then send the displayed one-time /start code to the bot to pair your chat.
+enabled = true
+poll_timeout_seconds = 25
+forward_messages_to_presence = true
+
 [research]
 # Research runs an uninterrupted one-mission-after-another chain while Ren Core,
 # the network, XiaoZhi, and the separately paired Research agent are available.

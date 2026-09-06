@@ -17,6 +17,8 @@ dependencies = [
   "playwright>=1.52,<2",
   "river>=0.24.2,<0.25",
   "scrapling[fetchers]>=0.4.8,<0.5",
+  "graphifyy>=0.9.0",
+  "networkx>=3.4",
   "sherpa-onnx>=1.12.26,<2",
   "uvicorn[standard]>=0.35,<1",
   "websockets>=15,<17",
@@ -37,3 +39,4 @@ packages = ["src/ren_core"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

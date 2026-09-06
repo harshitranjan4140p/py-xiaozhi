@@ -20,6 +20,23 @@ class FakeSocket:
 
 
 @pytest.mark.asyncio
+async def test_stalled_observer_does_not_freeze_broadcast_or_executor() -> None:
+    hub = EventHub(send_timeout=0.02)
+    stalled = FakeSocket()
+    healthy = FakeSocket()
+    stalled_key = await hub.attach(stalled)
+    await hub.attach(healthy)
+
+    async def never_send(message: dict[str, Any]) -> None:
+        await asyncio.Event().wait()
+
+    stalled.send_json = never_send
+    await asyncio.wait_for(hub.broadcast({"type": "test"}), timeout=0.5)
+    assert healthy.sent[-1] == {"type": "test"}
+    assert stalled_key not in hub._clients
+
+
+@pytest.mark.asyncio
 async def test_tool_requests_only_go_to_declared_shell_executor() -> None:
     hub = EventHub()
     observer = FakeSocket()

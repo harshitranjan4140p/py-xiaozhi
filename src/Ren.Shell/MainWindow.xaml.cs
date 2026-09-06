@@ -21,6 +21,8 @@ public partial class MainWindow : Window
     private readonly OverlayWindow _overlay;
     private readonly AudioBridge _audio;
     private readonly SemaphoreSlim _voiceLock = new(1, 1);
+    private readonly DispatcherTimer _voiceWatchdog;
+    private int _speakingDrainedCount;
     private ControlPanelWindow? _panel;
     private bool _listening;
     private bool _voiceWanted = true;
@@ -73,6 +75,12 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) => ConfigureWindow();
         SystemParameters.StaticPropertyChanged += SystemParametersChanged;
         CompositionTarget.Rendering += UpdateRigPhysics;
+        _voiceWatchdog = new DispatcherTimer(
+            TimeSpan.FromSeconds(2.5),
+            DispatcherPriority.Background,
+            async (_, _) => await CheckVoiceHealthAsync(),
+            Dispatcher);
+        _voiceWatchdog.Start();
     }
 
     public void TogglePanel()
@@ -423,6 +431,50 @@ public partial class MainWindow : Window
             _ = RecoverVoiceAsync();
         });
 
+    private async Task CheckVoiceHealthAsync()
+    {
+        if (!_voiceWanted || _closed)
+            return;
+
+        if (!_audio.Running)
+        {
+            _ = RecoverVoiceAsync();
+            return;
+        }
+
+        if (!_audio.CheckCaptureHealth())
+            return;
+
+        if (_presenceSpeaking && _audio.BufferedPlaybackDuration <= TimeSpan.FromMilliseconds(35))
+        {
+            if (++_speakingDrainedCount >= 2)
+            {
+                SetPresenceSpeaking(false);
+                _speakingDrainedCount = 0;
+            }
+        }
+        else
+        {
+            _speakingDrainedCount = 0;
+        }
+
+        if (!_presenceSpeaking && Interlocked.CompareExchange(ref _voiceRecoveryRunning, 0, 0) == 0)
+        {
+            try
+            {
+                var agents = await _core.GetAgentsAsync();
+                var presence = agents?.FirstOrDefault(a => a.Role == "presence");
+                if (presence is not null && presence.Connected && !presence.Speaking)
+                {
+                    await EnsureVoiceListeningAsync(presence);
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
     private async Task RecoverVoiceAsync()
     {
         if (Interlocked.Exchange(ref _voiceRecoveryRunning, 1) != 0)
@@ -563,6 +615,11 @@ public partial class MainWindow : Window
                 _ = FinishPresenceSpeechAsync(generation);
             }
         }
+        else if (type.GetString() is "abort" or "connection_error" or "connection_closed")
+        {
+            Interlocked.Increment(ref _speechGeneration);
+            SetPresenceSpeaking(false);
+        }
         else if (type.GetString() == "stt" && agentEvent.TryGetProperty("text", out var text))
         {
             var heard = text.GetString();
@@ -640,7 +697,7 @@ public partial class MainWindow : Window
         // talking state; a new sentence or interruption invalidates this wait.
         await Task.Delay(100);
         var drainedChecks = 0;
-        for (var check = 0; check < 400; check++)
+        for (var check = 0; check < 50; check++)
         {
             if (_closed || generation != Volatile.Read(ref _speechGeneration))
                 return;
@@ -648,11 +705,11 @@ public partial class MainWindow : Window
                 drainedChecks++;
             else
                 drainedChecks = 0;
-            if (drainedChecks >= 4)
+            if (drainedChecks >= 3)
                 break;
             await Task.Delay(50);
         }
-        if (!_closed && generation == Volatile.Read(ref _speechGeneration))
+        if (!_closed && (generation == Volatile.Read(ref _speechGeneration) || _audio.BufferedPlaybackDuration <= TimeSpan.FromMilliseconds(35)))
             SetPresenceSpeaking(false);
     }
 
@@ -716,13 +773,12 @@ public partial class MainWindow : Window
             style | NativeMethods.WsExToolWindow | NativeMethods.WsExNoActivate);
         _hotkeyRegistered = NativeMethods.RegisterHotKey(source.Handle, NativeMethods.HotkeyId,
             NativeMethods.ModWin | NativeMethods.ModShift, NativeMethods.VkR);
-        // A modifier-free F10 would steal the standard IDE step-over key, so
-        // visibility uses Win+Shift+F10 instead. The hotkey posts WM_HOTKEY
-        // without consuming the key.
+        // The user-selected global F10 toggle hides only the portrait; Core,
+        // Telegram, timers, voice, Research, and the tray keep running.
         _visibilityHotkeyRegistered = NativeMethods.RegisterHotKey(
             source.Handle,
             NativeMethods.VisibilityHotkeyId,
-            NativeMethods.ModWin | NativeMethods.ModShift,
+            NativeMethods.ModNoRepeat,
             NativeMethods.VkF10);
         // Escape only notifies Ren that overlays should clear; the key itself
         // still reaches the focused application.
@@ -735,7 +791,7 @@ public partial class MainWindow : Window
         if (!_hotkeyRegistered)
             ShowBubble("Win+Shift+R is already in use. Use the tray or Voice controls.", 7);
         else if (!_visibilityHotkeyRegistered)
-            ShowBubble("Win+Shift+F10 is already in use. Use the Ren tray menu to hide or show me.", 7);
+            ShowBubble("F10 is already in use. Use the Ren tray menu to hide or show me.", 7);
         if (!_escapeHotkeyRegistered)
             ShowBubble("Escape overlay clearing is unavailable because Escape is registered by another app.", 7);
     }
@@ -1081,6 +1137,7 @@ public partial class MainWindow : Window
     {
         _closed = true;
         _voiceWanted = false;
+        _voiceWatchdog.Stop();
         SystemParameters.StaticPropertyChanged -= SystemParametersChanged;
         _core.EventReceived -= CoreEventReceived;
         _audio.PlaybackLevelChanged -= PlaybackLevelChanged;

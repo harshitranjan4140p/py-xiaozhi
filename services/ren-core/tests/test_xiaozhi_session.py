@@ -99,12 +99,15 @@ async def test_manager_stop_awaits_and_clears_background_tasks() -> None:
     reconnect = asyncio.create_task(asyncio.sleep(30))
     manager._pairing_tasks = {AgentRole.PRESENCE: pairing}
     manager._reconnect_tasks = {AgentRole.OPERATOR: reconnect}
+    startup = asyncio.create_task(asyncio.sleep(30))
+    manager._startup_tasks = {AgentRole.MEMORY: startup}
     manager.sessions = {}
 
     await manager.stop()
 
     assert pairing.cancelled()
     assert reconnect.cancelled()
+    assert startup.cancelled()
     assert manager._pairing_tasks == {}
     assert manager._reconnect_tasks == {}
 
@@ -412,16 +415,17 @@ async def test_manager_starts_paired_roles_concurrently() -> None:
     active = 0
     peak_active = 0
 
-    class FakeActivation:
-        async def request_configuration(self, identity: IdentityRecord) -> None:
-            nonlocal active, peak_active
-            active += 1
-            peak_active = max(peak_active, active)
-            await asyncio.sleep(0.01)
-            active -= 1
+    release = asyncio.Event()
+
+    async def connect(role: AgentRole, *, refresh: bool) -> None:
+        nonlocal active, peak_active
+        active += 1
+        peak_active = max(peak_active, active)
+        await release.wait()
+        active -= 1
 
     class FakeXiaoZhiSettings:
-        auto_connect = False
+        auto_connect = True
 
     class FakeSettings:
         xiaozhi = FakeXiaoZhiSettings()
@@ -438,16 +442,19 @@ async def test_manager_starts_paired_roles_concurrently() -> None:
 
     manager = object.__new__(XiaoZhiManager)
     manager.settings = FakeSettings()
-    manager.activation = FakeActivation()
+    manager._connect = connect
+    manager._startup_tasks = {}
     manager.identities = {
         AgentRole.PRESENCE: identity(AgentRole.PRESENCE),
         AgentRole.OPERATOR: identity(AgentRole.OPERATOR),
     }
     manager._desired_connected = {role: False for role in AgentRole}
 
-    await manager.start()
-
+    await asyncio.wait_for(manager.start(), timeout=0.5)
+    await asyncio.sleep(0)
     assert peak_active == 2
+    release.set()
+    await asyncio.gather(*manager._startup_tasks.values())
 
 
 @pytest.mark.asyncio
@@ -472,6 +479,185 @@ async def test_internal_presence_marker_expires_and_does_not_hide_user_turn() ->
 
     assert observed == [{"type": "stt", "text": "real user turn"}]
     assert manager._internal_presence_turn is False
+
+
+@pytest.mark.asyncio
+async def test_speech_watchdog_recovers_without_microphone_frames() -> None:
+    session, connection = make_session(wake_words=("ren",))
+    resumed = asyncio.Event()
+
+    async def observe(role: AgentRole, message: dict[str, Any]) -> None:
+        if message.get("_watchdog"):
+            resumed.set()
+
+    session.on_json = observe
+    session.continuous_listening = True
+    session._resume_after_response = True
+    session._wake_authorized = True
+    session.speaking = True
+    session.listening = False
+    session._last_tts_audio_at = session._speaking_started_at = (
+        asyncio.get_running_loop().time() - 11
+    )
+    watchdog = asyncio.create_task(session._watch_speech())
+    try:
+        await asyncio.wait_for(resumed.wait(), timeout=2)
+        assert session.listening
+        assert not session.speaking
+        assert not session._resume_after_response
+        assert not session._wake_authorized
+        assert json.loads(connection.sent[-1])["state"] == "start"
+    finally:
+        watchdog.cancel()
+        await asyncio.gather(watchdog, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_speech_watchdog_preserves_short_network_gaps() -> None:
+    session, connection = make_session()
+    session.speaking = True
+    session._last_tts_audio_at = session._speaking_started_at = (
+        asyncio.get_running_loop().time() - 4
+    )
+    await session._recover_stalled_speech()
+    assert session.speaking
+    assert not connection.sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wake_words", [(), ("ren",)])
+async def test_cloud_instructions_match_configured_wake_mode(wake_words: tuple[str, ...]) -> None:
+    session, connection = make_session(wake_words=wake_words)
+    await session._handle_mcp({"id": 1, "method": "initialize", "params": {}})
+    instructions = json.loads(connection.sent[-1])["payload"]["result"]["instructions"]
+    assert ("without requiring a wake word" in instructions) is (not wake_words)
+    assert ("user enabled wake-word mode" in instructions) is bool(wake_words)
+
+
+@pytest.mark.asyncio
+async def test_disconnect_cancels_pending_cloud_reconnect() -> None:
+    manager = object.__new__(XiaoZhiManager)
+    role = AgentRole.PRESENCE
+    session, _ = make_session()
+    manager.identities = {role: session.identity}
+    manager._desired_connected = {role: True}
+    manager._connection_locks = {role: asyncio.Lock()}
+    manager._startup_tasks = {}
+    manager._pairing_tasks = {}
+    manager.sessions = {}
+    manager._stopping = False
+    manager._set_state = ignore_json
+    calls = []
+
+    async def connect(role: AgentRole, *, refresh: bool) -> None:
+        calls.append(role)
+
+    manager._connect = connect
+    pending = asyncio.create_task(manager._reconnect(role))
+    manager._reconnect_tasks = {role: pending}
+    await asyncio.sleep(0)
+    await manager.disconnect(role)
+    assert pending.cancelled()
+    assert not calls
+    assert not manager._desired_connected[role]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_connect_requests_are_serialized() -> None:
+    manager = object.__new__(XiaoZhiManager)
+    role = AgentRole.PRESENCE
+    manager._desired_connected = {role: True}
+    manager._connection_locks = {role: asyncio.Lock()}
+    manager._stopping = False
+    calls = 0
+    active = 0
+    peak = 0
+
+    async def connect(role: AgentRole, *, refresh: bool) -> dict[str, Any]:
+        nonlocal calls, active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        calls += 1
+        active -= 1
+        return {"connected": True}
+
+    manager._connect_locked = connect
+    await asyncio.gather(manager.connect(role), manager.connect(role))
+    assert peak == 1
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_cloud_start_failure_schedules_retry() -> None:
+    manager = object.__new__(XiaoZhiManager)
+    session, _ = make_session()
+    scheduled = []
+
+    async def fail(role: AgentRole, *, refresh: bool) -> None:
+        raise OSError("offline")
+
+    async def state(role: AgentRole, state: Any, error: str) -> None:
+        assert error == "offline"
+
+    manager._connect = fail
+    manager._set_state = state
+    manager._schedule_reconnect = scheduled.append
+    await manager._start_paired_role(AgentRole.PRESENCE, session.identity)
+    assert scheduled == [AgentRole.PRESENCE]
+
+
+@pytest.mark.asyncio
+async def test_slow_tool_does_not_block_speech_and_is_cancelled_on_disconnect() -> None:
+    session, _ = make_session()
+    tool_started = asyncio.Event()
+    tool_cancelled = asyncio.Event()
+    heard_audio = asyncio.Event()
+
+    class SlowTools(FakeTools):
+        async def call_tool(self, *args: Any) -> dict[str, Any]:
+            tool_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                tool_cancelled.set()
+
+    class StreamingConnection(FakeConnection):
+        def __init__(self) -> None:
+            super().__init__()
+            self.frames = asyncio.Queue()
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return await self.frames.get()
+
+        async def close(self) -> None:
+            pass
+
+    async def audio(role: AgentRole, frame: bytes) -> None:
+        assert frame == b"speech"
+        heard_audio.set()
+
+    connection = StreamingConnection()
+    session.connection = connection
+    session.tools = SlowTools()
+    session.on_audio = audio
+    session._receive_task = asyncio.create_task(session._receive_loop())
+    await connection.frames.put(json.dumps({
+        "type": "mcp", "payload": {
+            "id": 1, "method": "tools/call", "params": {"name": "slow"},
+        },
+    }))
+    try:
+        await asyncio.wait_for(tool_started.wait(), timeout=0.5)
+        await connection.frames.put(b"speech")
+        await asyncio.wait_for(heard_audio.wait(), timeout=0.5)
+    finally:
+        await session.disconnect()
+    assert tool_cancelled.is_set()
+    assert not session._tool_tasks
 
 
 @pytest.mark.asyncio

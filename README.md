@@ -69,6 +69,10 @@ desktop-autonomy and GitHub capability review is in
 [docs/GITHUB_AUTONOMY_RESEARCH.md](docs/GITHUB_AUTONOMY_RESEARCH.md).
 The memory-system comparison and memory-agent communication contract are in
 [docs/MEMORY_AGENT_RESEARCH.md](docs/MEMORY_AGENT_RESEARCH.md).
+The OSWorld-V2 fit assessment, computer-use evaluation path, and action-recovery
+checkpoint change are in [docs/OSWORLD_V2_ASSESSMENT.md](docs/OSWORLD_V2_ASSESSMENT.md).
+The current capability gaps, independent artifact checks, and reliability fixes
+are in [docs/ASSISTANT_CAPABILITY_AUDIT.md](docs/ASSISTANT_CAPABILITY_AUDIT.md).
 Proactive monitors, Gmail, WhatsApp QR pairing, Codex CLI, and annotation v2 are
 documented in
 [docs/PROACTIVE_INTEGRATIONS_SETUP.md](docs/PROACTIVE_INTEGRATIONS_SETUP.md).
@@ -82,13 +86,32 @@ The normal way to start Ren is to double-click `start.bat` in the project
 folder. It safely handles Windows PowerShell policy and will not open a second
 copy when Ren is already running.
 
+If Windows reports that an Application Control policy blocked Ren, see
+[docs/SMART_APP_CONTROL.md](docs/SMART_APP_CONTROL.md). Smart App Control rejects
+locally built unsigned binaries and cannot be bypassed by PowerShell's execution
+policy switch; Ren will never turn off that machine-wide protection itself.
+
 For first-time setup from PowerShell, run
 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup.ps1` once,
 then use the same form with `scripts\start-ren.ps1` to launch. Click the
 Ren tray icon's right-click menu to open the control center, request separate
 codes for Presence, Operator, Memory, and Research, enter each code into its
 matching XiaoZhi console agent, then connect all four cards. Press `Win+Shift+R` to talk or interrupt. Press
-`Win+Shift+F10` to hide/show Ren. Press `Escape` to clear on-screen annotation overlays.
+`F10` to hide/show Ren while Core, Telegram, timers, voice, and Research keep
+running quietly. Press `Escape` to clear on-screen annotation overlays.
+
+For private Telegram delivery, double-click `configure-telegram.bat`, paste the
+BotFather token into the hidden prompt, and send the displayed one-time `/start`
+code to the bot. The token stays in `data/secrets`, outside configuration, logs,
+events, and AI context. Ren can then send timer alerts, finished-work summaries,
+high-value Research findings, and explicit messages to the paired chat. Send
+`/status` or `/ping` to check that the background service is alive.
+
+To keep Ren available whenever Windows is signed in, double-click
+`install-autostart.bat` once. It installs a per-user Scheduled Task with automatic
+restart after unexpected exits. Ren remains in the tray when the portrait is
+hidden. As with any desktop assistant, Windows must be powered on and the user
+session signed in for UI, microphone, and avatar features to operate.
 
 The packaged avatar is the approved transparent half-body portrait, permanently
 anchored to the bottom-right of the primary screen. The face, eyes, hair, clothes,
@@ -109,7 +132,8 @@ multi-monitor annotations are visible in ordinary screen recordings.
 Annotations support multi-mark scenes, numbered steps, callouts, crosshairs,
 freehand paths, per-mark lifetime, and restrained pulse/draw-in motion.
 It runs inside Ren Shell, with no separate VTuber application or 3D process.
-Local timers persist across restarts and alert through the avatar and Presence.
+Local timers and timezone-aware scheduled reminders persist across restarts and
+alert through the avatar, Presence, and the paired Telegram chat.
 Completed Operator jobs are relayed back to Presence and remain visible in the
 Work tab with their result data.
 
@@ -147,8 +171,9 @@ without ever announcing mood state unprompted. No local generative model is used
 for personality or mood.
 
 An evidence-preserving growth loop learns direct statements such as “remember
-that”, “call me”, and clear preferences, plus verified successes and failures
-from Operator jobs. Repeated evidence reinforces one stable record; changes keep
+that”, “call me”, and clear preferences. Operator outcomes distinguish checked
+workspace outputs from unconfirmed reports; declared artifact checks run before
+completion. Repeated evidence reinforces one stable record; changes keep
 their supersession history. Ren never changes executable code merely because it
 noticed an opportunity. After an explicit user request, authenticated Codex can
 edit Ren in an isolated Git worktree, run the Python and .NET validation gates,

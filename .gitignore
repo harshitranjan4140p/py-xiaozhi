@@ -26,6 +26,7 @@ data/
 .nuget-plugins-cache/
 .pip-cache/
 .build-tmp/
+graphify-out/
 
 # Engine/editor caches and autosaves.
 .godot/

@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import os
+import subprocess
 import time
 from collections import deque
 from datetime import datetime
@@ -45,6 +46,10 @@ from .research_director import ResearchDirector
 from .timers import TimerService
 from .models import TimerCreate
 from .workspace import WorkspaceService
+from .verification import WorkspaceSuccessCheck, verify_workspace_checks
+from .graph_memory import GraphMemoryService
+from .skills import SkillService
+from .telegram import TelegramService
 
 
 ToolHandler = Callable[[AgentRole, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -102,6 +107,9 @@ class RenToolRouter:
         agy: Any | None = None,
         ambient: Any | None = None,
         profile: UserProfileService | None = None,
+        graph: GraphMemoryService | None = None,
+        skills: SkillService | None = None,
+        telegram: TelegramService | None = None,
     ) -> None:
         self.jobs = jobs
         self.memory = memory
@@ -121,6 +129,10 @@ class RenToolRouter:
         self.company = company
         self.agy = agy
         self.profile = profile
+        self.graph = graph
+        self.skills = skills
+        self.telegram = telegram
+        self._agent_status_provider: Callable[[], dict[str, dict[str, Any]]] | None = None
         self.browser = BrowserController(browser_profile_dir)
         self.research = WebResearchService()
         self.github = GitHubResearchService()
@@ -158,6 +170,7 @@ class RenToolRouter:
             "ren.memory.inbox.status": self._memory_inbox_status,
             "ren.memory.briefing": self._memory_briefing,
             "ren.tools.catalog": self._tools_catalog,
+            "ren.agents.capabilities": self._agents_capabilities,
             "ren.capabilities.status": self._capabilities_status,
             "ren.capabilities.assess": self._capabilities_assess,
             "ren.capabilities.ensure": self._capabilities_ensure,
@@ -165,6 +178,8 @@ class RenToolRouter:
             "ren.timer.set": self._timer_set,
             "ren.timer.list": self._timer_list,
             "ren.timer.cancel": self._timer_cancel,
+            "ren.telegram.status": self._telegram_status,
+            "ren.telegram.send": self._telegram_send,
             "ren.jobs.delegate": self._jobs_delegate,
             "ren.jobs.status": self._jobs_status,
             "ren.jobs.latest": self._jobs_latest,
@@ -266,8 +281,30 @@ class RenToolRouter:
             "ren.company.projects.list": self._company_projects_list,
             "ren.company.project.add": self._company_project_add,
             "ren.company.project.remove": self._company_project_remove,
+            "ren.graph.plant": self._graph_plant,
+            "ren.graph.query": self._graph_query,
+            "ren.graph.neighborhood": self._graph_neighborhood,
+            "ren.graph.lessons": self._graph_lessons,
+            "ren.graph.extract": self._graph_extract,
+            "ren.graph.status": self._graph_status,
+            "ren.graph.visualize": self._graph_visualize,
+            "ren.system.install": self._system_install,
+            "ren.system.search_packages": self._system_search_packages,
+            "ren.skills.create": self._skills_create,
+            "ren.skills.run": self._skills_run,
+            "ren.skills.list": self._skills_list,
+            "ren.skills.inspect": self._skills_inspect,
+            "ren.skills.delete": self._skills_delete,
+            "ren.shell.execute": self._shell_execute,
         }
         self._schemas = self._build_schemas()
+        if self.skills is not None:
+            self._load_cached_skills_sync()
+
+    def set_agent_status_provider(
+        self, provider: Callable[[], dict[str, dict[str, Any]]]
+    ) -> None:
+        self._agent_status_provider = provider
 
     async def configure_capabilities(
         self, role: AgentRole, capabilities: dict[str, Any]
@@ -315,12 +352,15 @@ class RenToolRouter:
             "ren.memory.promote",
             "ren.memory.forget",
             "ren.tools.catalog",
+            "ren.agents.capabilities",
             "ren.capabilities.status",
             "ren.capabilities.assess",
             "ren.time.now",
             "ren.timer.set",
             "ren.timer.list",
             "ren.timer.cancel",
+            "ren.telegram.status",
+            "ren.telegram.send",
             "ren.jobs.delegate",
             "ren.jobs.status",
             "ren.jobs.latest",
@@ -367,6 +407,21 @@ class RenToolRouter:
             "ren.research.interests",
             "ren.research.findings.latest",
             "ren.research.briefing",
+            "ren.graph.plant",
+            "ren.graph.query",
+            "ren.graph.neighborhood",
+            "ren.graph.lessons",
+            "ren.graph.status",
+            "ren.graph.visualize",
+            "ren.graph.extract",
+            "ren.system.install",
+            "ren.system.search_packages",
+            "ren.skills.create",
+            "ren.skills.run",
+            "ren.skills.list",
+            "ren.skills.inspect",
+            "ren.skills.delete",
+            "ren.shell.execute",
         }
         operator = {
             "ren.context.query",
@@ -392,6 +447,7 @@ class RenToolRouter:
             "ren.memory.consolidate",
             "ren.memory.forget",
             "ren.tools.catalog",
+            "ren.agents.capabilities",
             "ren.capabilities.status",
             "ren.capabilities.assess",
             "ren.capabilities.ensure",
@@ -399,6 +455,8 @@ class RenToolRouter:
             "ren.timer.set",
             "ren.timer.list",
             "ren.timer.cancel",
+            "ren.telegram.status",
+            "ren.telegram.send",
             "ren.jobs.context",
             "ren.jobs.claim",
             "ren.jobs.progress",
@@ -493,6 +551,21 @@ class RenToolRouter:
             "ren.company.projects.list",
             "ren.company.project.add",
             "ren.company.project.remove",
+            "ren.graph.plant",
+            "ren.graph.query",
+            "ren.graph.neighborhood",
+            "ren.graph.lessons",
+            "ren.graph.extract",
+            "ren.graph.status",
+            "ren.graph.visualize",
+            "ren.system.install",
+            "ren.system.search_packages",
+            "ren.skills.create",
+            "ren.skills.run",
+            "ren.skills.list",
+            "ren.skills.inspect",
+            "ren.skills.delete",
+            "ren.shell.execute",
         }
         memory_agent = {
             "ren.context.query",
@@ -511,7 +584,15 @@ class RenToolRouter:
             "ren.memory.inbox.status",
             "ren.memory.briefing",
             "ren.tools.catalog",
+            "ren.agents.capabilities",
             "ren.time.now",
+            "ren.graph.plant",
+            "ren.graph.query",
+            "ren.graph.neighborhood",
+            "ren.graph.status",
+            "ren.system.search_packages",
+            "ren.skills.list",
+            "ren.skills.inspect",
         }
         research_agent = {
             "ren.tools.catalog",
@@ -525,6 +606,11 @@ class RenToolRouter:
             "ren.research.missions.claim",
             "ren.research.missions.complete",
             "ren.research.missions.fail",
+            "ren.graph.plant",
+            "ren.graph.query",
+            "ren.graph.neighborhood",
+            "ren.graph.lessons",
+            "ren.graph.status",
         }
         # The Memory agent is a curator, not a third desktop operator. Keep this
         # boundary even when full-control mode expands Presence and Operator.
@@ -532,6 +618,9 @@ class RenToolRouter:
             return [self._schemas[name] for name in sorted(memory_agent)]
         if role is AgentRole.RESEARCH:
             return [self._schemas[name] for name in sorted(research_agent)]
+        custom_skills = {name for name in self._schemas if name.startswith("ren.skill.")}
+        presence.update(custom_skills)
+        operator.update(custom_skills)
         if self.permissions.full_control:
             # Both cloud roles can use every implemented Ren capability. The
             # explicit approval tool is hidden because this mode executes
@@ -650,6 +739,8 @@ class RenToolRouter:
             )
         if source in {"auto", "persona"} and self.persona is not None:
             pending["persona"] = self.persona.persona_block(self.memory, query=query)
+        if source in {"auto", "memory", "graph"} and self.graph is not None:
+            pending["graph"] = self.graph.query(query, limit=max(2, min(limit, 8)), depth=1)
         resolved = dict(
             zip(pending, await asyncio.gather(*pending.values()), strict=True)
         )
@@ -716,8 +807,12 @@ class RenToolRouter:
         if source in {"auto", "system"}:
             if hasattr(self, "proactive") and self.proactive is not None:
                 providers["system"] = getattr(self.proactive, "_last_system_snapshot", {})
+        if source in {"auto", "system"}:
+            providers["agents"] = await self._agents_capabilities(role, {})
         if "research" in resolved:
             providers["research"] = resolved["research"]
+        if "graph" in resolved:
+            providers["graph"] = resolved["graph"]
         if "persona" in resolved:
             providers["persona"] = resolved["persona"]
         packet = {
@@ -761,6 +856,269 @@ class RenToolRouter:
             "context_cache_entries": len(self._context_cache),
             "recent": samples[-20:],
         }
+
+    async def _graph_plant(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.graph is None:
+            return {"error": "Graph memory service is unavailable"}
+        label = str(args["label"])
+        node_id = str(args.get("node_id") or f"node:{label.casefold().replace(' ', '_')}")
+        node_type = str(args.get("node_type") or "concept")
+        properties = args.get("properties") or {}
+        planted_node = await self.graph.plant_node(
+            node_id=node_id,
+            label=label,
+            node_type=node_type,
+            properties=properties,
+            source_role=role.value,
+        )
+        edge_result = None
+        target_id = args.get("target_node_id")
+        if target_id:
+            relation = str(args.get("relation") or "RELATES_TO")
+            weight = float(args.get("weight", 1.0))
+            edge_result = await self.graph.plant_edge(
+                source_id=node_id,
+                target_id=str(target_id),
+                relation=relation,
+                weight=weight,
+                source_role=role.value,
+            )
+        return {"ok": True, "node": planted_node, "edge": edge_result}
+
+    async def _graph_query(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.graph is None:
+            return {"error": "Graph memory service is unavailable"}
+        query = str(args.get("query", ""))
+        node_types = args.get("node_types")
+        limit = int(args.get("limit", 8))
+        depth = int(args.get("depth", 1))
+        return await self.graph.query(query, node_types=node_types, limit=limit, depth=depth)
+
+    async def _graph_neighborhood(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.graph is None:
+            return {"error": "Graph memory service is unavailable"}
+        node_id = str(args["node_id"])
+        depth = int(args.get("depth", 1))
+        return await self.graph.get_neighborhood(node_id, depth=depth)
+
+    async def _graph_lessons(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.graph is None:
+            return {"error": "Graph memory service is unavailable"}
+        action = str(args.get("action", "query")).strip().lower()
+        if action == "record":
+            topic = str(args.get("topic", "general"))
+            outcome = str(args.get("outcome", "useful"))
+            note = str(args.get("note", ""))
+            return await self.graph.record_lesson(
+                topic=topic,
+                outcome=outcome,
+                note=note,
+                source_role=role.value,
+            )
+        topic = str(args.get("topic", ""))
+        outcome = args.get("outcome")
+        limit = int(args.get("limit", 10))
+        lessons = await self.graph.query_lessons(topic=topic, outcome=outcome, limit=limit)
+        return {"ok": True, "total": len(lessons), "lessons": lessons}
+
+    async def _graph_extract(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.graph is None:
+            return {"error": "Graph memory service is unavailable"}
+        target_path = str(args["target_path"])
+        return await self.graph.extract_codebase(target_path)
+
+    async def _graph_status(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.graph is None:
+            return {"error": "Graph memory service is unavailable"}
+        return await self.graph.status()
+
+    async def _graph_visualize(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.graph is None:
+            return {"error": "Graph memory service is unavailable"}
+        status = await self.graph.status()
+        return {
+            "ok": True,
+            "html_path": status["graph_html_path"],
+            "report_path": status["graph_report_path"],
+            "message": f"Interactive Graphify visualizer ready at file:///{status['graph_html_path'].replace(chr(92), '/')}",
+        }
+
+    async def _system_install(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.capabilities is None:
+            return {"error": "Capability service is unavailable"}
+        package = str(args["package"])
+        ecosystem = str(args.get("ecosystem", "auto"))
+        return await self.capabilities.install_package(package, ecosystem=ecosystem)
+
+    async def _system_search_packages(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.capabilities is None:
+            return {"error": "Capability service is unavailable"}
+        query = str(args["query"])
+        ecosystem = str(args.get("ecosystem", "python"))
+        return await self.capabilities.search_packages(query, ecosystem=ecosystem)
+
+    def _load_cached_skills_sync(self) -> None:
+        if self.skills is None:
+            return
+        for name, skill in self.skills._skills_cache.items():
+            self.register_skill_tool(skill)
+
+    def register_skill_tool(self, skill: dict[str, Any]) -> None:
+        name = skill["name"]
+        tool_name = f"ren.skill.{name}"
+        desc = skill.get("description") or f"Custom AI skill: {name}"
+        schema_props = skill.get("parameters_schema") or {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": True,
+        }
+        if isinstance(schema_props, dict) and "type" in schema_props and "properties" in schema_props:
+            input_schema = schema_props
+        else:
+            input_schema = {
+                "type": "object",
+                "properties": schema_props if isinstance(schema_props, dict) else {},
+                "additionalProperties": True,
+            }
+        self._handlers[tool_name] = self._make_custom_skill_handler(name)
+        self._schemas[tool_name] = {
+            "name": tool_name,
+            "description": f"[Custom Skill] {desc}",
+            "inputSchema": input_schema,
+        }
+
+    def unregister_skill_tool(self, name: str) -> None:
+        tool_name = f"ren.skill.{name}"
+        self._handlers.pop(tool_name, None)
+        self._schemas.pop(tool_name, None)
+
+    def _make_custom_skill_handler(self, name: str) -> ToolHandler:
+        async def handler(role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+            if self.skills is None:
+                return {"error": "Skill service is unavailable"}
+            clean_args = {k: v for k, v in args.items() if not k.startswith("_")}
+            return await self.skills.run_skill(name, clean_args)
+        return handler
+
+    async def _skills_create(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.skills is None:
+            return {"error": "Skill service is unavailable"}
+        name = str(args["name"])
+        desc = str(args["description"])
+        code = str(args["code"])
+        runtime = str(args.get("runtime", "python"))
+        schema = args.get("parameters_schema")
+        if isinstance(schema, str):
+            try:
+                schema = json.loads(schema)
+            except Exception:
+                pass
+        deps = args.get("dependencies")
+        if isinstance(deps, str):
+            try:
+                deps = json.loads(deps)
+            except Exception:
+                deps = [d.strip() for d in deps.split(",") if d.strip()]
+        res = await self.skills.create_skill(
+            name=name,
+            description=desc,
+            code=code,
+            runtime=runtime,
+            parameters_schema=schema,
+            dependencies=deps,
+            source_role=role.value,
+        )
+        if res.get("ok"):
+            skill_info = {
+                "name": res["name"],
+                "description": desc,
+                "parameters_schema": schema,
+            }
+            self.register_skill_tool(skill_info)
+        return res
+
+    async def _skills_run(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.skills is None:
+            return {"error": "Skill service is unavailable"}
+        name = str(args["name"])
+        params = args.get("parameters") or {}
+        if isinstance(params, str):
+            try:
+                params = json.loads(params)
+            except Exception:
+                pass
+        timeout = int(args.get("timeout_seconds", 120))
+        return await self.skills.run_skill(name, params, timeout_seconds=timeout)
+
+    async def _skills_list(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.skills is None:
+            return {"error": "Skill service is unavailable"}
+        enabled_only = bool(args.get("enabled_only", True))
+        skills = await self.skills.list_skills(enabled_only=enabled_only)
+        return {"ok": True, "skills": skills}
+
+    async def _skills_inspect(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.skills is None:
+            return {"error": "Skill service is unavailable"}
+        name = str(args["name"])
+        return await self.skills.inspect_skill(name)
+
+    async def _shell_execute(
+        self, role: AgentRole, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        authorization = await self._authorize_external(role, args)
+        if authorization is not None:
+            return authorization
+        command = str(args.get("command") or "").strip()
+        if not command:
+            return {"ok": False, "error": "No command provided"}
+        shell = str(args.get("shell", "powershell")).strip().lower()
+        timeout = int(args.get("timeout_seconds", 120))
+        cwd = str(args.get("cwd", "")).strip() or None
+
+        if shell in {"cmd", "bat"}:
+            cmd = ["cmd.exe", "/c", command]
+        else:
+            cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]
+
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                stdin=asyncio.subprocess.DEVNULL,
+                cwd=cwd,
+                creationflags=flags,
+            )
+            stdout_b, stderr_b = await asyncio.wait_for(
+                process.communicate(), timeout=timeout
+            )
+            stdout = stdout_b.decode("utf-8", errors="replace")
+            stderr = stderr_b.decode("utf-8", errors="replace")
+            return {
+                "ok": process.returncode == 0,
+                "command": command,
+                "shell": shell,
+                "returncode": process.returncode,
+                "stdout": stdout.strip(),
+                "stderr": stderr.strip(),
+            }
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            return {"ok": False, "command": command, "error": f"Command timed out after {timeout}s"}
+        except Exception as exc:
+            return {"ok": False, "command": command, "error": str(exc)}
+
+    async def _skills_delete(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        if self.skills is None:
+            return {"error": "Skill service is unavailable"}
+        name = str(args["name"])
+        res = await self.skills.delete_skill(name)
+        if res.get("ok"):
+            self.unregister_skill_tool(name)
+        return res
 
     async def _preferences_status(
         self, role: AgentRole, args: dict[str, Any]
@@ -1060,6 +1418,44 @@ class RenToolRouter:
             "tool_count": sum(len(values) for values in catalog.values()),
         }
 
+    async def _agents_capabilities(
+        self, role: AgentRole, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        purposes = {
+            AgentRole.PRESENCE: "User conversation, context, coordination, and quick tools",
+            AgentRole.OPERATOR: "Silent durable execution, computer control, and verification",
+            AgentRole.MEMORY: "Silent evidence-backed memory curation and graph planting",
+            AgentRole.RESEARCH: "Silent read-only public research from privacy-filtered interests",
+        }
+        live = self._agent_status_provider() if self._agent_status_provider else {}
+        agents: list[dict[str, Any]] = []
+        for agent_role in AgentRole:
+            tools = await self.list_tools(agent_role)
+            categories = sorted(
+                {
+                    str(tool["name"]).split(".")[1]
+                    for tool in tools
+                    if len(str(tool["name"]).split(".")) > 2
+                }
+            )
+            status = live.get(agent_role.value, {})
+            agents.append(
+                {
+                    "role": agent_role.value,
+                    "purpose": purposes[agent_role],
+                    "connected": bool(status.get("connected")),
+                    "tools_ready": bool(status.get("tools_ready")),
+                    "state": status.get("state", "unknown"),
+                    "capability_categories": categories,
+                    "tool_count": len(tools),
+                }
+            )
+        return {
+            "coordination_model": "durable local blackboards with reconnect-safe claims",
+            "presence_is_user_voice": True,
+            "agents": agents,
+        }
+
     async def _capabilities_status(
         self, role: AgentRole, args: dict[str, Any]
     ) -> dict[str, Any]:
@@ -1223,10 +1619,13 @@ class RenToolRouter:
         return result
 
     async def _timer_set(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
+        duration = args.get("duration_seconds")
+        due_at_value = str(args.get("due_at") or "").strip()
         timer = await self.timers.create(
             TimerCreate(
                 label=str(args.get("label") or "Timer"),
-                duration_seconds=int(args["duration_seconds"]),
+                duration_seconds=int(duration) if duration is not None else None,
+                due_at=datetime.fromisoformat(due_at_value) if due_at_value else None,
                 source=role.value,
             )
         )
@@ -1243,6 +1642,26 @@ class RenToolRouter:
         timer = await self.timers.cancel(str(args["timer_id"]), actor=role.value)
         return timer.model_dump(mode="json")
 
+    async def _telegram_status(
+        self, role: AgentRole, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        if self.telegram is None:
+            return {"enabled": False, "configured": False, "paired": False}
+        return await self.telegram.status()
+
+    async def _telegram_send(
+        self, role: AgentRole, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        if self.telegram is None:
+            raise RuntimeError("Telegram is unavailable")
+        authorization = await self._authorize_external(role, args)
+        if authorization is not None:
+            return authorization
+        sent = await self.telegram.send_message(str(args["text"]))
+        if not sent:
+            raise RuntimeError("Telegram is not configured, paired, or reachable")
+        return {"sent": True}
+
     async def _jobs_delegate(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
         context = dict(args.get("context") or {})
         if args.get("allow_user_browser_control") is True:
@@ -1254,6 +1673,7 @@ class RenToolRouter:
                 source=role.value,
                 priority=int(args.get("priority", 50)),
                 context=context,
+                success_checks=args.get("success_checks", []),
             )
         )
         return {"job_id": job.id, "state": job.state.value, "message": "Background job accepted"}
@@ -1285,7 +1705,10 @@ class RenToolRouter:
         return {"state": "claimed", **context}
 
     async def _jobs_context(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
-        context = await self.jobs.context(str(args["job_id"]))
+        context = await self.jobs.context(
+            str(args["job_id"]),
+            before_event_id=int(args["before_event_id"]) if "before_event_id" in args else None,
+        )
         if context is None:
             raise KeyError("Job not found")
         goal = str((context.get("job") or {}).get("goal", ""))
@@ -1317,17 +1740,11 @@ class RenToolRouter:
         )
 
     async def _jobs_complete(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
-        job_id = str(args["job_id"])
-        current = await self.jobs.get(job_id)
-        if current is None:
-            raise KeyError("Job not found")
-        if current.state is JobState.RUNNING:
-            await self.jobs.transition(job_id, JobState.VERIFYING, "Operator reported completion; recording verification")
-        job = await self.jobs.transition(
-            job_id,
-            JobState.COMPLETED,
+        job = await self.jobs.complete(
+            str(args["job_id"]),
             str(args.get("summary", "Completed")),
-            result=args.get("result", {}),
+            args.get("result", {}),
+            lambda checks: verify_workspace_checks(self.workspace, checks),
         )
         return job.model_dump(mode="json")
 
@@ -2029,25 +2446,43 @@ class RenToolRouter:
             _tool("ren.memory.inbox.status", "Inspect durable Memory-agent queue health and the generated briefing path.", {}),
             _tool("ren.memory.briefing", "Read the always-ready human-readable shared-memory briefing generated from the authoritative local database.", {}),
             _tool("ren.tools.catalog", "List Ren's currently available tool packs and concise capability descriptions.", {"category": {"type": "string", "description": "Optional category such as browser, memory, workspace, system, or sandbox."}}),
+            _tool("ren.agents.capabilities", "Read every Ren agent's live connection state, purpose, capability categories, and tool count so Presence can delegate to the right specialist.", {}),
             _tool("ren.capabilities.status", "Probe Ren's built-in and curated local capabilities, including exact executable paths and safe installation availability.", {}),
             _tool("ren.capabilities.assess", "Preflight a requested goal against Ren's current capabilities. Supply explicit requirements when known; otherwise Ren conservatively infers common requirements from the goal.", {"goal": {"type": "string", "maxLength": 2000}, "required": {"type": "array", "items": string, "maxItems": 16}}, ["goal"]),
             _tool("ren.capabilities.ensure", "Assess a goal, install only missing tools from Ren's fixed winget allowlist, then re-check readiness. Model-supplied package IDs or install commands are never accepted.", {"job_id": job_id, "goal": {"type": "string", "maxLength": 2000}, "required": {"type": "array", "items": string, "maxItems": 16}, "install_missing": {"type": "boolean", "default": True}}, ["job_id", "goal"]),
             _tool("ren.time.now", "Get authoritative India time and locale defaults, or another IANA timezone when explicitly requested.", {"timezone": {"type": "string", "default": "Asia/Kolkata"}}),
-            _tool("ren.timer.set", "Set a persistent local timer. It visibly alerts the user and survives a Ren restart.", {"duration_seconds": {"type": "integer", "minimum": 1, "maximum": 604800}, "label": string}, ["duration_seconds"]),
+            _tool("ren.timer.set", "Set a persistent local timer by duration or schedule a reminder at an absolute timezone-aware ISO 8601 date/time. It alerts through the desktop and Telegram and survives restarts. Provide exactly one of duration_seconds or due_at.", {"duration_seconds": {"type": "integer", "minimum": 1, "maximum": 604800}, "due_at": {"type": "string", "description": "Future ISO 8601 date/time with timezone offset, for example 2026-09-06T18:30:00+05:30"}, "label": string}),
             _tool("ren.timer.list", "List active timers, or include recent finished and cancelled timers.", {"include_inactive": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}),
             _tool("ren.timer.cancel", "Cancel an active local timer by identifier.", {"timer_id": string}, ["timer_id"]),
-            _tool("ren.jobs.delegate", "Create an asynchronous Operator job and immediately return its identifier. Set allow_user_browser_control=true only when the user explicitly asked Ren to control their currently open personal browser tab.", {"goal": string, "constraints": {"type": "array", "items": string}, "priority": {"type": "integer", "minimum": 0, "maximum": 100}, "allow_user_browser_control": {"type": "boolean", "default": False}, "context": {"type": "object"}}, ["goal"]),
+            _tool("ren.telegram.status", "Read Telegram notification setup and pairing status without exposing the bot token or chat identifier.", {}),
+            _tool("ren.telegram.send", "Send a concise user-requested message to the securely paired Telegram chat.", {"job_id": job_id, "text": {"type": "string", "minLength": 1, "maxLength": 4096}}, ["text"]),
+            _tool("ren.jobs.delegate", "Create an asynchronous Operator job. For workspace artifacts, declare success_checks with the expected relative path and content; Core reads the artifact before accepting completion. Set allow_user_browser_control=true only for an explicit personal-tab request.", {"goal": string, "constraints": {"type": "array", "items": string}, "priority": {"type": "integer", "minimum": 0, "maximum": 100}, "allow_user_browser_control": {"type": "boolean", "default": False}, "context": {"type": "object"}, "success_checks": {"type": "array", "maxItems": 16, "items": WorkspaceSuccessCheck.model_json_schema()}}, ["goal"]),
             _tool("ren.jobs.status", "Get current background job progress.", {"job_id": job_id}, ["job_id"]),
             _tool("ren.jobs.latest", "Get the most recently finished background job, including its exact result or error.", {}),
             _tool("ren.jobs.cancel", "Cancel a background job.", {"job_id": job_id}, ["job_id"]),
-            _tool("ren.jobs.claim", "Claim the next machine-dispatched Operator job and return its full identifier, goal, constraints, context, and history.", {}),
-            _tool("ren.jobs.context", "Load the full goal, constraints, context, and history for an Operator job.", {"job_id": job_id}, ["job_id"]),
+            _tool("ren.jobs.claim", "Claim the next machine-dispatched Operator job and return its identifier, goal, constraints, context, and a bounded recent history page. Read older pages with ren.jobs.context when needed.", {}),
+            _tool("ren.jobs.context", "Load job context and a bounded recent history page. If history.has_more is true, pass history.next_before_event_id as before_event_id to read older events.", {"job_id": job_id, "before_event_id": {"type": "integer", "minimum": 1}}, ["job_id"]),
             _tool("ren.jobs.progress", "Publish concise progress for Presence and the overlay.", {"job_id": job_id, "message": string}, ["job_id", "message"]),
             _tool("ren.jobs.request_approval", "Pause a job and request exact user approval for an action.", {"job_id": job_id, "tool_name": string, "arguments": {"type": "object"}, "permission_class": {"type": "string", "enum": [value.value for value in PermissionClass]}, "reason": string, "target_process": string, "target_window": string}, ["job_id", "tool_name", "reason"]),
-            _tool("ren.jobs.complete", "Finish and verify an Operator job.", {"job_id": job_id, "summary": string, "result": {"type": "object"}}, ["job_id", "summary"]),
+            _tool("ren.jobs.complete", "Finish an Operator job after its declared success checks pass. If checks fail, repair the output and retry. Jobs without checks are explicitly unverified; result.verification is set by Core.", {"job_id": job_id, "summary": string, "result": {"type": "object"}}, ["job_id", "summary"]),
             _tool("ren.jobs.fail", "Finish an Operator job as failed with a clear reason.", {"job_id": job_id, "error": string}, ["job_id", "error"]),
             _tool("ren.overlay.show", "Draw a high-quality temporary annotation scene across the full multi-monitor desktop without altering the target app. Append multiple marks for step-by-step explanations.", {"action": {"type": "string", "enum": ["show"]}, "shape": {"type": "string", "enum": ["rectangle", "circle", "arrow", "underline", "label", "spotlight", "callout", "crosshair", "freehand", "number"]}, "x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number"}, "height": {"type": "number"}, "label": string, "color": string, "ttl_seconds": {"type": "integer", "minimum": 1, "maximum": 300}, "dim_background": {"type": "boolean"}, "append": {"type": "boolean", "default": False}, "animation": {"type": "string", "enum": ["none", "pulse", "draw"], "default": "pulse"}, "stroke_width": {"type": "number", "minimum": 1, "maximum": 24, "default": 4}, "opacity": {"type": "number", "minimum": 0.1, "maximum": 1, "default": 1}, "points": {"type": "array", "maxItems": 200, "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}}}, "number": {"type": "integer", "minimum": 1, "maximum": 999}}, ["action", "shape"]),
             _tool("ren.overlay.clear", "Clear all Ren overlays.", {}),
+            _tool("ren.graph.plant", "Plant an entity, concept, research finding, decision, or relationship into the Graphify shared knowledge graph memory. All AI agents plant and share knowledge here.", {"node_id": string, "label": string, "node_type": {"type": "string", "enum": ["concept", "entity", "topic", "research_finding", "lesson", "preference", "decision", "file", "function", "class", "task"]}, "properties": {"type": "object"}, "target_node_id": string, "relation": {"type": "string", "description": "Optional directed relation to target_node_id, e.g. RELATES_TO, CITES, PREFERS, DECIDED, LESSON_FOR, CALLS, IMPORTS"}, "weight": {"type": "number", "default": 1.0}}, ["label"]),
+            _tool("ren.graph.query", "Query the Graphify shared knowledge graph memory. Traverses relational neighborhoods and returns matching seed nodes plus connected graph context.", {"query": string, "node_types": {"type": "array", "items": string}, "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8}, "depth": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}}),
+            _tool("ren.graph.neighborhood", "Traverse and return the multi-hop connected subgraph around a specific entity or concept in the Graphify shared memory.", {"node_id": string, "depth": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1}}, ["node_id"]),
+            _tool("ren.graph.lessons", "Query or record work memory reflection lessons ('useful', 'dead_end', 'corrected') in Graphify memory to ensure agents learn from past outcomes and avoid repeating dead ends.", {"action": {"type": "string", "enum": ["query", "record"], "default": "query"}, "topic": string, "outcome": {"type": "string", "enum": ["useful", "dead_end", "corrected"]}, "note": string, "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 10}}),
+            _tool("ren.graph.extract", "Extract code symbols, AST structure, functions, classes, and call relationships from a codebase or directory into the shared knowledge graph using Graphify.", {"target_path": string}, ["target_path"]),
+            _tool("ren.graph.status", "Inspect the status of the Graphify shared knowledge graph memory: node and edge counts, lesson count, and export file paths.", {}),
+            _tool("ren.graph.visualize", "Get paths and view instructions for the interactive graph.html visualizer and GRAPH_REPORT.md.", {}),
+            _tool("ren.system.install", "Autonomously install software, libraries, tools, and binaries from the internet: Python (uv/pip), Node (npm -g), Windows (winget), direct URLs (.exe/.zip), or Git repositories.", {"package": string, "ecosystem": {"type": "string", "enum": ["auto", "python", "node", "winget", "git", "url"], "default": "auto"}}, ["package"]),
+            _tool("ren.system.search_packages", "Search internet package registries (PyPI for Python, npm for Node/JavaScript, winget for Windows software) to discover packages before installation.", {"query": string, "ecosystem": {"type": "string", "enum": ["auto", "python", "node", "winget"], "default": "python"}}, ["query"]),
+            _tool("ren.skills.create", "Create, code, compile, and hot-register a new persistent custom skill to expand Ren's capabilities. Auto-installs declared dependencies and plants into shared Graphify memory.", {"name": string, "description": string, "code": string, "runtime": {"type": "string", "enum": ["python", "powershell", "node"], "default": "python"}, "parameters_schema": {"type": "object"}, "dependencies": {"type": "array", "items": string}}, ["name", "description", "code"]),
+            _tool("ren.skills.run", "Execute a registered custom AI skill with arguments in an isolated environment.", {"name": string, "parameters": {"type": "object"}, "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 600, "default": 120}}, ["name"]),
+            _tool("ren.skills.list", "List all custom skills created and registered in Ren, their descriptions, runtimes, and dependencies.", {"enabled_only": {"type": "boolean", "default": True}}),
+            _tool("ren.skills.inspect", "Inspect the full source code, JSON parameters schema, and dependencies of a registered custom skill.", {"name": string}, ["name"]),
+            _tool("ren.skills.delete", "Delete a custom skill and remove its persistent tool registration.", {"name": string}, ["name"]),
+            _tool("ren.shell.execute", "Execute a Windows PowerShell or CMD command directly on the host machine with full system capabilities. Returns stdout, stderr, and exit code. Essential for system administration, diagnostics, network inspection, git commands, and process management.", {"command": string, "shell": {"type": "string", "enum": ["powershell", "cmd"], "default": "powershell"}, "cwd": {"type": "string", "description": "Optional working directory path"}, "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 600, "default": 120}}, ["command"]),
             _tool("ren.avatar.move", "Compatibility tool for Ren's fixed half-body avatar. It keeps Ren at the bottom-right and may show the supplied message; use annotations for spatial guidance.", {"x": {"type": "number"}, "y": {"type": "number"}, "duration_seconds": {"type": "number", "minimum": 0.1, "maximum": 3}, "message": string}, ["x", "y"]),
             _tool("ren.avatar.point", "Keep Ren fixed, turn both eyes and a restrained whole-portrait attention tilt toward a global multi-monitor screen region using seam-safe mesh deformation, and draw a visible circle or box around it.", {"x": {"type": "number"}, "y": {"type": "number"}, "width": {"type": "number", "minimum": 0}, "height": {"type": "number", "minimum": 0}, "label": string, "shape": {"type": "string", "enum": ["rectangle", "circle"], "default": "rectangle"}, "ttl_seconds": {"type": "integer", "minimum": 1, "maximum": 20}, "highlight": {"type": "boolean", "default": True}}, ["x", "y"]),
             _tool("ren.avatar.look", "Turn both of Ren's eyes and her restrained whole-portrait attention tilt toward a screen point using one connected texture mesh with no cut facial layers.", {"x": {"type": "number"}, "y": {"type": "number"}}, ["x", "y"]),

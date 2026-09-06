@@ -32,11 +32,13 @@ class MemoryCurator:
         memory: MemoryStore,
         events: EventHub,
         briefing_path: Path,
+        graph: Any | None = None,
     ) -> None:
         self.db = database
         self.memory = memory
         self.events = events
         self.briefing_path = briefing_path
+        self.graph = graph
         self._dispatch: MemoryDispatch | None = None
         self._wake = asyncio.Event()
         self._lock = asyncio.Lock()
@@ -44,6 +46,9 @@ class MemoryCurator:
 
     def set_dispatch(self, callback: MemoryDispatch) -> None:
         self._dispatch = callback
+
+    def set_graph(self, graph: Any) -> None:
+        self.graph = graph
 
     def wake(self) -> None:
         self._wake.set()
@@ -176,6 +181,28 @@ class MemoryCurator:
             """,
             (now, note[:2000], now, *clean_ids),
         )
+        if getattr(self, "graph", None) is not None:
+            try:
+                for inbox_id in clean_ids:
+                    row = await self.db.fetch_one(
+                        "SELECT m.* FROM memories m JOIN memory_inbox i ON m.id = i.source_memory_id WHERE i.id = ?",
+                        (inbox_id,),
+                    )
+                    if row:
+                        title = row.get("title", "")
+                        kind = row.get("kind", "memory")
+                        m_id = row.get("id", "")
+                        node_id = f"mem:{m_id[:8]}"
+                        await self.graph.plant_node(
+                            node_id=node_id,
+                            label=title or f"Memory {m_id[:8]}",
+                            node_type=kind,
+                            properties={"content": str(row.get("content", ""))[:500]},
+                            source_role="memory",
+                        )
+            except Exception:
+                pass
+
         await self.refresh_briefing()
         await self.events.broadcast(
             {

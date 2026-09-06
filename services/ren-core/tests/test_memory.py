@@ -259,7 +259,7 @@ async def test_explicit_project_work_is_learned_without_desktop_history(
 
 
 @pytest.mark.asyncio
-async def test_verified_task_outcomes_become_reversible_procedural_memory(
+async def test_reported_task_outcomes_remain_unconfirmed_and_reversible(
     tmp_path: Path,
 ) -> None:
     database = Database(tmp_path / "ren.db")
@@ -277,7 +277,11 @@ async def test_verified_task_outcomes_become_reversible_procedural_memory(
     assert outcome and outcome.kind == MemoryKind.OPERATIONAL
     assert outcome.tier == MemoryTier.MEDIUM
     assert outcome.metadata["job_id"] == "job-1"
-    assert [memory.id for memory in await store.search("Notepad research summary")] == [
+    assert outcome.confirmed is False
+    assert outcome.confidence < 1.0
+    assert outcome.metadata["verification_status"] == "unverified"
+    assert await store.search("Notepad research summary") == []
+    assert [memory.id for memory in await store.search("Notepad research summary", include_unconfirmed=True)] == [
         outcome.id
     ]
     assert await store.forget(outcome.id, "user") is True

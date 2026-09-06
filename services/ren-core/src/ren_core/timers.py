@@ -41,10 +41,15 @@ class TimerService:
 
     async def create(self, create: TimerCreate) -> TimerRecord:
         now = datetime.now(UTC)
+        due_at = (
+            create.due_at.astimezone(UTC)
+            if create.due_at is not None
+            else now + timedelta(seconds=int(create.duration_seconds or 0))
+        )
         record = TimerRecord(
             label=create.label.strip() or "Timer",
             source=create.source,
-            due_at=now + timedelta(seconds=create.duration_seconds),
+            due_at=due_at,
             created_at=now,
         )
         await self.db.execute(
@@ -63,7 +68,11 @@ class TimerService:
             create.source,
             "timer.created",
             record.id,
-            {"label": record.label, "duration_seconds": create.duration_seconds},
+            {
+                "label": record.label,
+                "duration_seconds": create.duration_seconds,
+                "due_at": record.due_at.isoformat(),
+            },
         )
         await self.events.broadcast(
             {"type": "timer.updated", "payload": record.model_dump(mode="json")}

@@ -42,8 +42,8 @@ AudioHandler = Callable[[AgentRole, bytes], Awaitable[None]]
 
 ROLE_INSTRUCTIONS = {
     AgentRole.PRESENCE: (
-        "Only respond to ordinary microphone speech when the transcript opens by "
-        "addressing Ren; Ren Shell enforces this gate. Never comment on silence or "
+        "Respond to ordinary microphone conversation without requiring a wake word. "
+        "Never comment on silence or "
         "announce that you are leaving. Treat Wren, Rain, and रेन as likely ASR "
         "renderings of Ren when used as an opening address. Understand Indian English, "
         "Hindi, and Hinglish code-switching and preserve Indian proper nouns. "
@@ -117,9 +117,14 @@ class XiaoZhiSession:
         self._wake_authorized = not self.wake_words
         self._suppress_response = False
         self._receive_task: asyncio.Task[None] | None = None
+        self._watchdog_task: asyncio.Task[None] | None = None
+        self._tool_tasks: set[asyncio.Task[None]] = set()
+        self._tool_lock = asyncio.Lock()
         self._send_lock = asyncio.Lock()
         self._listen_started_at = 0.0
         self._local_wake_word = ""
+        self._last_tts_audio_at = 0.0
+        self._speaking_started_at = 0.0
 
     @property
     def connected(self) -> bool:
@@ -173,6 +178,9 @@ class XiaoZhiSession:
             self._receive_task = asyncio.create_task(
                 self._receive_loop(), name=f"xiaozhi-{self.role.value}"
             )
+            self._watchdog_task = asyncio.create_task(
+                self._watch_speech(), name=f"speech-watchdog-{self.role.value}"
+            )
         except BaseException:
             self.connection = None
             self.session_id = ""
@@ -188,6 +196,10 @@ class XiaoZhiSession:
         self.speaking = False
         self.continuous_listening = False
         self._resume_after_response = False
+        if self._watchdog_task is not None:
+            self._watchdog_task.cancel()
+            await asyncio.gather(self._watchdog_task, return_exceptions=True)
+            self._watchdog_task = None
         connection = self.connection
         self.connection = None
         try:
@@ -267,6 +279,10 @@ class XiaoZhiSession:
             }
         )
         self.speaking = False
+        await self.on_json(
+            self.role,
+            {"type": "tts", "state": "stop", "reason": reason, "_interrupted": True},
+        )
         if self.continuous_listening:
             if self.listening_mode != "realtime":
                 await self._send_listen_start()
@@ -299,14 +315,49 @@ class XiaoZhiSession:
         self._suppress_response = False
         self._local_wake_word = keyword[:40]
 
+    def check_speaking_watchdog(self) -> bool:
+        """If speech playback has stalled or TTS stop was dropped, recover listening."""
+        if not self.speaking:
+            return False
+        now = asyncio.get_running_loop().time()
+        if (now - self._last_tts_audio_at) > 10.0 and (now - self._speaking_started_at) > 10.0:
+            self.speaking = False
+            return True
+        return False
+
+    async def _recover_stalled_speech(self) -> None:
+        if self.check_speaking_watchdog():
+            message = {
+                "type": "tts", "state": "stop",
+                "reason": "speaking_timeout", "_watchdog": True,
+            }
+            # Use the normal stop transition, including manual-notification
+            # resume and wake authorization reset. Send listen/start before
+            # accepting the next microphone frame.
+            await self._handle_conversation_event(message)
+            await self.on_json(self.role, message)
+
+    async def _watch_speech(self) -> None:
+        try:
+            while self.connected:
+                await asyncio.sleep(1)
+                await self._recover_stalled_speech()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            await self.on_json(
+                self.role, {"type": "connection_error", "message": str(exc)}
+            )
+
     async def send_audio(self, opus_frame: bytes) -> bool:
+
         # With AEC disabled XiaoZhi's reference state machine only captures in
         # LISTENING. Uploading speaker echo during TTS causes self-interruption.
         if not self.listening:
             return False
         connection = self.connection
         if connection is None:
-            raise RuntimeError("XiaoZhi session is not connected")
+            return False
         try:
             async with self._send_lock:
                 await connection.send(opus_frame)
@@ -332,6 +383,7 @@ class XiaoZhiSession:
         try:
             async for raw in connection:
                 if isinstance(raw, bytes):
+                    self._last_tts_audio_at = asyncio.get_running_loop().time()
                     if not self._suppress_response:
                         await self.on_audio(self.role, raw)
                     continue
@@ -348,7 +400,24 @@ class XiaoZhiSession:
                         )
                 await self._handle_conversation_event(message)
                 if message.get("type") == "mcp":
-                    await self._handle_mcp(message.get("payload") or {})
+                    payload = message.get("payload") or {}
+                    if payload.get("method") == "tools/call":
+                        # Tool work can take minutes. Keep reading speech,
+                        # interrupts and socket closure while it runs, but
+                        # serialize side effects in their received order.
+                        if len(self._tool_tasks) >= 16:
+                            await self._send_mcp({
+                                "jsonrpc": "2.0", "id": payload.get("id"),
+                                "error": {"code": -32000, "message": "Tool queue is full; retry after pending calls finish"},
+                            })
+                        else:
+                            task = asyncio.create_task(
+                                self._run_tool_call(payload), name=f"tool-{self.role.value}"
+                            )
+                            self._tool_tasks.add(task)
+                            task.add_done_callback(self._tool_tasks.discard)
+                    else:
+                        await self._handle_mcp(payload)
                 await self.on_json(self.role, message)
         except asyncio.CancelledError:
             raise
@@ -361,6 +430,11 @@ class XiaoZhiSession:
             self.connection = None
             self.listening = False
             self.speaking = False
+            tasks = list(self._tool_tasks)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self._tool_tasks.clear()
             if not terminal_event_sent:
                 try:
                     await self.on_json(
@@ -370,6 +444,22 @@ class XiaoZhiSession:
                             "message": "XiaoZhi session closed",
                         },
                     )
+                except Exception:
+                    pass
+
+    async def _run_tool_call(self, payload: dict[str, Any]) -> None:
+        try:
+            async with self._tool_lock:
+                await self._handle_mcp(payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # A failed response write must not become an unobserved task
+            # exception. The receive loop owns terminal socket notification.
+            connection = self.connection
+            if connection is not None:
+                try:
+                    await connection.close()
                 except Exception:
                     pass
 
@@ -446,13 +536,16 @@ class XiaoZhiSession:
         if message.get("type") != "tts":
             return
         state = message.get("state")
-        if state == "start":
+        if state in ("start", "sentence_start"):
             if self.wake_words and not self._wake_authorized:
                 self._suppress_response = True
                 self.speaking = False
                 await self.interrupt_speaking("wake_word_not_detected")
                 return
             self.speaking = True
+            now = asyncio.get_running_loop().time()
+            self._speaking_started_at = now
+            self._last_tts_audio_at = now
             # Realtime is only valid when the client has working AEC. Ren
             # currently advertises AEC=false, so auto mode pauses capture.
             self.listening = bool(
@@ -548,6 +641,14 @@ class XiaoZhiSession:
                     "serverInfo": {"name": f"ren-{self.role.value}", "version": "0.1.0"},
                     "instructions": ROLE_INSTRUCTIONS[self.role],
                 }
+                if self.role is AgentRole.PRESENCE and self.wake_words:
+                    result["instructions"] = (
+                        "The user enabled wake-word mode: respond only to turns "
+                        "authorized by Ren's local wake gate. "
+                        + ROLE_INSTRUCTIONS[self.role].replace(
+                            "Respond to ordinary microphone conversation without requiring a wake word. ", ""
+                        )
+                    )
             elif method == "tools/list":
                 result = {"tools": await self.tools.list_tools(self.role)}
             elif method == "tools/call":

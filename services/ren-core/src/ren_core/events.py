@@ -5,10 +5,11 @@ from collections.abc import Callable
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from fastapi import WebSocket
+if TYPE_CHECKING:
+    from fastapi import WebSocket
 
 
 @dataclass(slots=True)
@@ -25,7 +26,8 @@ class PendingShellRequest:
 
 
 class EventHub:
-    def __init__(self) -> None:
+    def __init__(self, *, send_timeout: float = 5.0) -> None:
+        self._send_timeout = send_timeout
         self._shells: set[int] = set()
         self._clients: dict[int, ShellClient] = {}
         self._pending: dict[str, PendingShellRequest] = {}
@@ -123,8 +125,11 @@ class EventHub:
         client = self._clients.get(key)
         if client is None:
             raise RuntimeError("No Ren Shell is connected")
-        async with client.send_lock:
-            await client.websocket.send_json(message)
+        # Include lock contention in the deadline: an unresponsive local
+        # client must not freeze agent events, timers or graceful shutdown.
+        async with asyncio.timeout(self._send_timeout):
+            async with client.send_lock:
+                await client.websocket.send_json(message)
 
     async def request_shell(
         self,

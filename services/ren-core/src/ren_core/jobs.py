@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from uuid import uuid4
 
 from .database import Database
-from .events import EventHub
+if TYPE_CHECKING:
+    from .events import EventHub
+from .verification import WorkspaceSuccessCheck, parse_success_checks
 from .models import (
     ApprovalRequest,
     JobCreate,
@@ -31,6 +33,13 @@ class JobDirector:
         "ren.research.collect",
         "ren.github.search",
         "ren.github.inspect",
+    }
+    ACTION_CHECKPOINT_TOOLS = {
+        "ren.browser.navigate",
+        "ren.browser.click",
+        "ren.browser.type",
+        "ren.browser.back",
+        "ren.workspace.write",
     }
     TRANSITIONS: dict[JobState, set[JobState]] = {
         JobState.CAPTURED: {JobState.CLARIFYING, JobState.QUEUED, JobState.CANCELLED},
@@ -70,6 +79,7 @@ class JobDirector:
         self._stopping = False
         self._resource_locks: dict[str, asyncio.Lock] = {}
         self._claim_lock = asyncio.Lock()
+        self._transition_lock = asyncio.Lock()
         self._claim_watchdogs: set[asyncio.Task[None]] = set()
         self._notification_tasks: set[asyncio.Task[None]] = set()
         self._retry_tasks: dict[str, asyncio.Task[None]] = {}
@@ -145,6 +155,10 @@ class JobDirector:
         self._retry_tasks.clear()
 
     async def create(self, create: JobCreate) -> JobRecord:
+        context = dict(create.context)
+        checks = parse_success_checks(create.success_checks or context.get("success_checks", []))
+        if checks:
+            context["success_checks"] = [check.model_dump() for check in checks]
         job = JobRecord(
             goal=create.goal,
             constraints=create.constraints,
@@ -168,7 +182,7 @@ class JobDirector:
                 job.priority,
                 job.state.value,
                 job.progress,
-                json.dumps(create.context, ensure_ascii=False),
+                json.dumps(context, ensure_ascii=False),
                 now,
                 now,
             ),
@@ -182,26 +196,39 @@ class JobDirector:
         row = await self.db.fetch_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
         return self._from_row(row) if row else None
 
-    async def context(self, job_id: str) -> dict[str, Any] | None:
+    async def context(self, job_id: str, *, before_event_id: int | None = None) -> dict[str, Any] | None:
         row = await self.db.fetch_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
         if row is None:
             return None
+        if before_event_id is not None and before_event_id < 1:
+            raise ValueError("before_event_id must be positive")
         events = await self.db.fetch_all(
-            "SELECT event_type, payload_json, created_at FROM job_events "
-            "WHERE job_id = ? ORDER BY id ASC",
-            (job_id,),
+            "SELECT id, event_type, payload_json, created_at FROM job_events "
+            "WHERE job_id = ? "
+            + ("AND id < ? " if before_event_id is not None else "")
+            + "ORDER BY id DESC LIMIT 65",
+            (job_id, before_event_id) if before_event_id is not None else (job_id,),
         )
+        history = []
+        budget = 24_000
+        for event in events[:64]:
+            payload = json.loads(event["payload_json"])
+            if len(event["payload_json"]) > 12_000:
+                payload = {"truncated": True, "excerpt": event["payload_json"][:2000]}
+            item = {"id": event["id"], "type": event["event_type"],
+                    "payload": payload, "created_at": event["created_at"]}
+            cost = len(json.dumps(item, ensure_ascii=False)) + 2
+            if cost > budget:
+                break
+            history.append(item)
+            budget -= cost
+        has_more = len(events) > len(history)
         return {
             "job": self._from_row(row).model_dump(mode="json"),
             "context": json.loads(row["context_json"]),
-            "events": [
-                {
-                    "type": event["event_type"],
-                    "payload": json.loads(event["payload_json"]),
-                    "created_at": event["created_at"],
-                }
-                for event in events
-            ],
+            "events": list(reversed(history)),
+            "history": {"has_more": has_more,
+                        "next_before_event_id": history[-1]["id"] if has_more and history else None},
         }
 
     async def claim_next(self) -> dict[str, Any] | None:
@@ -268,11 +295,54 @@ class JobDirector:
         result: dict[str, Any] | None = None,
         error: str | None = None,
     ) -> JobRecord:
+        async with self._transition_lock:
+            return await self._transition_locked(
+                job_id, target, progress, result=result, error=error,
+            )
+
+    async def complete(
+        self, job_id: str, summary: str, result: dict[str, Any],
+        verifier: Callable[[list[WorkspaceSuccessCheck]], Awaitable[dict[str, Any]]],
+    ) -> JobRecord:
+        async with self._transition_lock:
+            current = await self.get(job_id)
+            if current is None:
+                raise KeyError(job_id)
+            if current.state is JobState.COMPLETED:
+                return current
+            if not isinstance(result, dict):
+                raise ValueError("Job result must be an object")
+            if current.state not in {JobState.RUNNING, JobState.VERIFYING}:
+                raise InvalidTransition(f"{current.state.value} -> completed")
+            row = await self.db.fetch_one("SELECT context_json FROM jobs WHERE id=?", (job_id,))
+            checks = parse_success_checks(json.loads(row["context_json"]).get("success_checks", []))
+            verification = (await verifier(checks)) if checks else {
+                "status": "unverified", "scope": "operator_report", "checks": [],
+            }
+            await self._event(job_id, "completion_verification", verification)
+            if checks and verification.get("status") != "passed":
+                raise ValueError("Completion checks failed; inspect the job history, repair the artifact, and retry")
+            return await self._transition_locked(
+                job_id, JobState.COMPLETED, summary,
+                result={**result, "verification": verification},
+            )
+
+    async def _transition_locked(
+        self,
+        job_id: str,
+        target: JobState,
+        progress: str = "",
+        *,
+        result: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> JobRecord:
         current = await self.get(job_id)
         if current is None:
             raise KeyError(job_id)
         if target != current.state and target not in self.TRANSITIONS[current.state]:
             raise InvalidTransition(f"{current.state.value} -> {target.value}")
+        if current.state in {JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED}:
+            return current
         now = datetime.now(UTC).isoformat()
         changed = await self._apply_transition(
             job_id, current.state.value, target, progress, result, error, now
@@ -285,7 +355,7 @@ class JobDirector:
             if latest is None:
                 raise KeyError(job_id)
             if latest.state == target:
-                pass
+                return latest
             elif target not in self.TRANSITIONS[latest.state]:
                 raise InvalidTransition(
                     f"{latest.state.value} -> {target.value} (concurrent change)"
@@ -369,9 +439,15 @@ class JobDirector:
             )
 
     async def set_progress(self, job_id: str, progress: str) -> JobRecord:
+        async with self._transition_lock:
+            return await self._set_progress_locked(job_id, progress)
+
+    async def _set_progress_locked(self, job_id: str, progress: str) -> JobRecord:
         current = await self.get(job_id)
         if current is None:
             raise KeyError(job_id)
+        if current.state in {JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED}:
+            return current
         now = datetime.now(UTC).isoformat()
         await self.db.execute(
             "UPDATE jobs SET progress=?, updated_at=? WHERE id=?",
@@ -423,14 +499,36 @@ class JobDirector:
     async def record_tool_checkpoint(
         self, job_id: str, tool_name: str, result: dict[str, Any]
     ) -> None:
-        """Persist bounded public-research evidence across XiaoZhi reconnects.
+        """Persist research evidence and minimal action receipts across reconnects.
 
         Background voice sessions are short-lived. Without a durable checkpoint,
         a productive Operator loses every search result when the cloud closes the
         turn and starts again from zero on reconnect.
         """
 
-        if tool_name not in self.CHECKPOINT_TOOLS:
+        if tool_name in self.ACTION_CHECKPOINT_TOOLS:
+            if result.get("ok") is not True or result.get("error"):
+                return
+            # Browser URLs, titles, refs and typed text may be private or stale.
+            # A receipt records execution, never independent task verification.
+            receipt: dict[str, Any] = {
+                "ok": True,
+                "verification_required": True,
+                "next_step": (
+                    "Take a fresh browser snapshot and verify current state before "
+                    "continuing. Do not blindly replay this action."
+                ),
+            }
+            if tool_name == "ren.workspace.write":
+                path = result.get("path")
+                if isinstance(path, str):
+                    receipt["path"] = path[:2048]
+                receipt["next_step"] = (
+                    "Read the workspace artifact to verify its current contents "
+                    "before continuing. Do not blindly repeat the write."
+                )
+            result = receipt
+        elif tool_name not in self.CHECKPOINT_TOOLS:
             return
         encoded = json.dumps(result, ensure_ascii=False, default=str)
         await self._event(
@@ -813,7 +911,7 @@ class JobDirector:
             job_id,
             JobState.QUEUED,
             (
-                "Operator turn ended; resuming with saved research checkpoints"
+                "Operator turn ended; resuming with saved tool checkpoints"
                 if productive
                 else "Operator turn was interrupted; resuming from the durable job ledger"
             ),

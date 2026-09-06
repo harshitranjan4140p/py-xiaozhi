@@ -193,7 +193,7 @@ async def test_productive_operator_disconnect_keeps_saved_research_for_retry(
     recovered = await director.get(job.id)
     assert recovered is not None
     assert recovered.state is JobState.QUEUED
-    assert "saved research checkpoints" in recovered.progress
+    assert "saved tool checkpoints" in recovered.progress
     context = await director.context(job.id)
     assert context is not None
     checkpoints = [
@@ -317,6 +317,7 @@ async def test_role_tool_layers(tmp_path: Path) -> None:
     assert "ren.avatar.act" in presence
     assert "ren.avatar.act" in operator
     assert {"ren.timer.set", "ren.timer.list", "ren.timer.cancel"} <= presence
+    assert {"ren.agents.capabilities", "ren.telegram.status", "ren.telegram.send"} <= presence
     assert "ren.jobs.latest" in presence
     assert {
         "ren.context.query",
@@ -356,6 +357,9 @@ async def test_role_tool_layers(tmp_path: Path) -> None:
         "ren.github.search",
         "ren.github.inspect",
     } <= research
+    assert "ren.agents.capabilities" not in research
+    assert "ren.context.query" not in research
+    assert "ren.telegram.send" not in research
     assert {"ren.web.search", "ren.web.extract"}.isdisjoint(research)
     assert not {
         "ren.capabilities.ensure",
@@ -391,6 +395,24 @@ async def test_role_tool_layers(tmp_path: Path) -> None:
         "ren.browser.navigate",
         {"description": ""},
     )["description"] or "ren.browser.navigate" not in schemas
+    router.set_agent_status_provider(
+        lambda: {
+            "presence": {"state": "connected", "connected": True, "tools_ready": True},
+            "operator": {"state": "paired", "connected": False, "tools_ready": False},
+        }
+    )
+    directory_response = await router.call_tool(
+        AgentRole.PRESENCE, "ren.agents.capabilities", {}
+    )
+    directory = json.loads(directory_response["content"][0]["text"])
+    assert [agent["role"] for agent in directory["agents"]] == [
+        "presence",
+        "operator",
+        "memory",
+        "research",
+    ]
+    assert directory["agents"][0]["tools_ready"] is True
+    assert directory["agents"][1]["connected"] is False
     await router.close()
 
 

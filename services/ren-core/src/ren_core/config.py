@@ -108,6 +108,21 @@ class ResearchSettings:
 
 
 @dataclass(slots=True)
+class TelegramSettings:
+    """Telegram Bot API bridge configuration.
+
+    Secret material is deliberately stored in separate local files instead of
+    config.toml so it cannot be surfaced through configuration diagnostics.
+    """
+
+    enabled: bool = True
+    token_file: str = ""
+    chat_id_file: str = ""
+    poll_timeout_seconds: int = 25
+    forward_messages_to_presence: bool = True
+
+
+@dataclass(slots=True)
 class ProactiveSpeechSettings:
     enabled: bool = True
     minimum_score: float = 0.82
@@ -222,6 +237,7 @@ class Settings:
     screen_mode: str = "context"
     xiaozhi: XiaoZhiSettings = field(default_factory=XiaoZhiSettings)
     research: ResearchSettings = field(default_factory=ResearchSettings)
+    telegram: TelegramSettings = field(default_factory=TelegramSettings)
     proactive_speech: ProactiveSpeechSettings = field(default_factory=ProactiveSpeechSettings)
     speech: SpeechSettings = field(default_factory=SpeechSettings)
     permissions: PermissionSettings = field(default_factory=PermissionSettings)
@@ -258,6 +274,7 @@ def load_settings(path: Path | None = None) -> Settings:
                 settings.data_dir = Path(str(configured_dir)).expanduser().resolve()
         xz = data.get("xiaozhi", {})
         research = data.get("research", {})
+        telegram = data.get("telegram", {})
         proactive_speech = data.get("proactive_speech", {})
         speech = data.get("speech", {})
         permissions = data.get("permissions", {})
@@ -391,6 +408,33 @@ def load_settings(path: Path | None = None) -> Settings:
                 for value in research.get("topics", settings.research.topics)
                 if str(value).strip()
             )[:24],
+        )
+        settings.telegram = TelegramSettings(
+            enabled=bool(telegram.get("enabled", settings.telegram.enabled)),
+            token_file=str(
+                telegram.get("token_file", settings.telegram.token_file)
+            ).strip(),
+            chat_id_file=str(
+                telegram.get("chat_id_file", settings.telegram.chat_id_file)
+            ).strip(),
+            poll_timeout_seconds=max(
+                5,
+                min(
+                    int(
+                        telegram.get(
+                            "poll_timeout_seconds",
+                            settings.telegram.poll_timeout_seconds,
+                        )
+                    ),
+                    50,
+                ),
+            ),
+            forward_messages_to_presence=bool(
+                telegram.get(
+                    "forward_messages_to_presence",
+                    settings.telegram.forward_messages_to_presence,
+                )
+            ),
         )
         settings.proactive_speech = ProactiveSpeechSettings(
             enabled=bool(

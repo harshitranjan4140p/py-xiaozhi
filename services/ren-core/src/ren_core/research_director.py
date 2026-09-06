@@ -46,6 +46,7 @@ class ResearchDirector:
         briefing_path: Path,
         timezone: str = "Asia/Kolkata",
         curator: Any | None = None,
+        graph: Any | None = None,
     ) -> None:
         self.db = database
         self.memory = memory
@@ -55,6 +56,7 @@ class ResearchDirector:
         self.briefing_path = briefing_path
         self.timezone = ZoneInfo(timezone)
         self.curator = curator
+        self.graph = graph
         self._dispatch: ResearchDispatch | None = None
         self._notifier: ResearchNotify | None = None
         self._opinion_recorder: OpinionRecorder | None = None
@@ -64,6 +66,9 @@ class ResearchDirector:
 
     def set_curator(self, curator: Any) -> None:
         self.curator = curator
+
+    def set_graph(self, graph: Any) -> None:
+        self.graph = graph
 
     def set_dispatch(self, callback: ResearchDispatch) -> None:
         self._dispatch = callback
@@ -593,6 +598,72 @@ class ResearchDirector:
                         event_type="research_finding",
                         source_role="research",
                     )
+                if getattr(self, "graph", None) is not None:
+                    try:
+                        finding_node_id = f"finding:{finding['id'][:8]}"
+                        await self.graph.plant_node(
+                            node_id=finding_node_id,
+                            label=clean_title,
+                            node_type="research_finding",
+                            properties={
+                                "summary": clean_summary,
+                                "why_it_matters": clean_why,
+                                "position": clean_position,
+                                "interest_score": interest,
+                                "confidence": confidence,
+                                "urls": clean_urls,
+                                "finding_id": finding["id"],
+                            },
+                            source_role="research",
+                        )
+                        topic_node_id = f"topic:{str(mission['topic_id'])[:8]}"
+                        await self.graph.plant_edge(
+                            source_id=finding_node_id,
+                            target_id=topic_node_id,
+                            relation="RESEARCHED_FOR",
+                            weight=float(interest),
+                            source_role="research",
+                        )
+                        for url in clean_urls[:3]:
+                            domain = urlsplit(url).netloc or url[:30]
+                            url_node_id = f"source:{domain}"
+                            await self.graph.plant_node(
+                                node_id=url_node_id,
+                                label=domain,
+                                node_type="source",
+                                properties={"url": url},
+                                source_role="research",
+                            )
+                            await self.graph.plant_edge(
+                                source_id=finding_node_id,
+                                target_id=url_node_id,
+                                relation="CITES",
+                                weight=1.0,
+                                source_role="research",
+                            )
+                        for tag in clean_tags[:4]:
+                            tag_node_id = f"concept:{tag.replace(' ', '_')}"
+                            await self.graph.plant_node(
+                                node_id=tag_node_id,
+                                label=tag,
+                                node_type="concept",
+                                properties={},
+                                source_role="research",
+                            )
+                            await self.graph.plant_edge(
+                                source_id=finding_node_id,
+                                target_id=tag_node_id,
+                                relation="RELATES_TO",
+                                weight=0.8,
+                                source_role="research",
+                            )
+                    except Exception as g_exc:
+                        await self.db.audit(
+                            "research-director",
+                            "research.graph_planting_failed",
+                            finding["id"],
+                            {"error": str(g_exc)},
+                        )
             except Exception as exc:
                 await self.db.audit(
                     "research-director",

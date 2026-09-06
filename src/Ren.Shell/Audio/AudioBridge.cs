@@ -81,6 +81,7 @@ public sealed class AudioBridge : IAsyncDisposable
     private long _wakeDetections;
     private long _wakeFramesHeld;
     private string _lastWakeWord = "";
+    private DateTimeOffset _lastCaptureTime = DateTimeOffset.UtcNow;
     private readonly PlaybackVisemeAnalyzer _visemeAnalyzer = new();
     private readonly object _playbackAnalysisLock = new();
 
@@ -95,6 +96,19 @@ public sealed class AudioBridge : IAsyncDisposable
     public TimeSpan BufferedPlaybackDuration => _playback?.BufferedDuration ?? TimeSpan.Zero;
     public string PreferredInputName => _preferredInputName;
     public string PreferredOutputName => _preferredOutputName;
+
+    public bool CheckCaptureHealth()
+    {
+        if (!Running || !_captureEnabled || _stopping)
+            return true;
+        var elapsed = DateTimeOffset.UtcNow - _lastCaptureTime;
+        if (elapsed > TimeSpan.FromSeconds(5))
+        {
+            ReportFault("Microphone capture stalled");
+            return false;
+        }
+        return true;
+    }
 
     public AudioBridgeStatus Status => new(
         Running,
@@ -164,6 +178,11 @@ public sealed class AudioBridge : IAsyncDisposable
 
     public void SetCaptureEnabled(bool enabled)
     {
+        // Playback intentionally pauses capture without stopping WaveIn.
+        // Give it a fresh grace period when capture resumes, rather than
+        // diagnosing a long reply as a stalled microphone.
+        if (enabled && !_captureEnabled)
+            _lastCaptureTime = DateTimeOffset.UtcNow;
         _captureEnabled = enabled;
         if (!enabled)
         {
@@ -220,6 +239,7 @@ public sealed class AudioBridge : IAsyncDisposable
             _wakeActive = !_wakeGateEnabled;
             _preRoll.Clear();
             _lastError = "";
+            _lastCaptureTime = DateTimeOffset.UtcNow;
             _session = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
             _frames = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(120)
             {
@@ -384,6 +404,7 @@ public sealed class AudioBridge : IAsyncDisposable
     {
         if (!_captureEnabled || args.BytesRecorded <= 0)
             return;
+        _lastCaptureTime = DateTimeOffset.UtcNow;
         var captured = args.Buffer.AsSpan(0, args.BytesRecorded).ToArray();
         CaptureLevelChanged?.Invoke(this, PlaybackLevelFromBytes(captured));
         if (_aec?.Active == true && captured.Length % 2 == 0)
@@ -449,8 +470,11 @@ public sealed class AudioBridge : IAsyncDisposable
 
     private void OpenWakeGate(string keyword)
     {
-        try { SendWakeControlAsync(keyword).GetAwaiter().GetResult(); }
-        catch (Exception exc) { _lastError = $"Wake signal failed: {exc.Message}"; }
+        _ = Task.Run(async () =>
+        {
+            try { await SendWakeControlAsync(keyword); }
+            catch (Exception exc) { _lastError = $"Wake signal failed: {exc.Message}"; }
+        });
         lock (_captureLock)
         {
             _wakeActive = true;
@@ -489,8 +513,10 @@ public sealed class AudioBridge : IAsyncDisposable
 
     private void InputRecordingStopped(object? sender, StoppedEventArgs args)
     {
-        if (!_stopping && args.Exception is not null)
-            ReportFault($"Microphone stopped: {FriendlyError(args.Exception)}");
+        if (!_stopping)
+            ReportFault(args.Exception is not null
+                ? $"Microphone stopped: {FriendlyError(args.Exception)}"
+                : "Microphone recording stopped unexpectedly");
     }
 
     private async Task SendLoopAsync(CancellationToken cancellationToken)

@@ -5,7 +5,8 @@ from enum import StrEnum
 from typing import Any
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+from .verification import WorkspaceSuccessCheck
 
 
 def utc_now() -> datetime:
@@ -96,6 +97,7 @@ class JobCreate(BaseModel):
     source: str = "presence"
     priority: int = Field(default=50, ge=0, le=100)
     context: dict[str, Any] = Field(default_factory=dict)
+    success_checks: list[WorkspaceSuccessCheck] = Field(default_factory=list, max_length=16)
 
 
 class JobRecord(BaseModel):
@@ -114,8 +116,20 @@ class JobRecord(BaseModel):
 
 class TimerCreate(BaseModel):
     label: str = Field(default="Timer", min_length=1, max_length=200)
-    duration_seconds: int = Field(ge=1, le=604800)
+    duration_seconds: int | None = Field(default=None, ge=1, le=604800)
+    due_at: datetime | None = None
     source: str = "presence"
+
+    @model_validator(mode="after")
+    def require_one_schedule(self) -> "TimerCreate":
+        if (self.duration_seconds is None) == (self.due_at is None):
+            raise ValueError("provide exactly one of duration_seconds or due_at")
+        if self.due_at is not None:
+            if self.due_at.tzinfo is None or self.due_at.utcoffset() is None:
+                raise ValueError("due_at must include a timezone offset")
+            if self.due_at.astimezone(UTC) <= datetime.now(UTC):
+                raise ValueError("due_at must be in the future")
+        return self
 
 
 class TimerRecord(BaseModel):

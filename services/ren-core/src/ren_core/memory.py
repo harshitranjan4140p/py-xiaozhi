@@ -401,7 +401,7 @@ class MemoryStore:
         error: str | None = None,
         source: str = "operator",
     ) -> MemoryRecord | None:
-        """Turn verified Operator outcomes into reusable procedural evidence."""
+        """Keep reported outcomes distinct from server-checked artifact evidence."""
 
         if state not in {"completed", "failed"}:
             return None
@@ -416,25 +416,36 @@ class MemoryStore:
         goal_normalized = self._normalize_memory("", goal)
         digest = sha256(goal_normalized.encode("utf-8")).hexdigest()[:16]
         success = state == "completed"
+        verification_row = await self.db.fetch_one(
+            "SELECT payload_json FROM job_events WHERE job_id=? "
+            "AND event_type='completion_verification' ORDER BY id DESC LIMIT 1",
+            (job_id,),
+        )
+        verification = json.loads(verification_row["payload_json"]) if verification_row else {}
+        checked = success and verification.get("status") == "passed"
         detail = progress.strip()
         if success and result:
-            detail = f"{detail}\nVerified result: {result_text}".strip()
+            detail = f"{detail}\nOperator-reported result: {result_text}".strip()
         elif not success:
-            detail = f"{detail}\nObserved failure: {error or 'unspecified'}".strip()
+            detail = f"{detail}\nReported failure: {error or 'unspecified'}".strip()
+        if checked:
+            detail += "\nServer verification covers declared workspace checks only, not the entire workflow."
         return await self.remember(
             MemoryCreate(
                 kind=MemoryKind.OPERATIONAL,
                 tier=MemoryTier.MEDIUM,
-                title=("Successful workflow: " if success else "Task pitfall: ")
+                title=("Checked task output: " if checked else "Reported task outcome: ")
                 + " ".join(goal.split())[:120],
                 content=f"Goal: {goal[:1600]}\nOutcome: {detail[:8000]}",
                 source=f"job:{source}",
-                confidence=1.0,
+                confidence=0.9 if checked else 0.6,
                 importance=0.76 if success else 0.82,
                 tags=["auto-learned", "task-outcome", state],
-                confirmed=True,
+                confirmed=checked,
                 metadata={
-                    "learned_by": "verified-task-outcome",
+                    "learned_by": "checked-task-output" if checked else "reported-task-outcome",
+                    "verification_status": "passed" if checked else "unverified",
+                    "verification_scope": verification.get("scope", "operator_report"),
                     "job_id": job_id,
                     "outcome_state": state,
                 },

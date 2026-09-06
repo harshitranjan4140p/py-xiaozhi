@@ -23,6 +23,8 @@ from .codex_cli import CodexCliService
 from .database import Database
 from .events import EventHub
 from .files import UserFileService
+from .graph_memory import GraphMemoryService
+from .skills import SkillService
 from .integrations import IntegrationManager
 from .jobs import JobDirector
 from .memory import MemoryStore
@@ -47,6 +49,7 @@ from .profile import UserProfileService
 from .research_director import ResearchDirector
 from .speech_quality import evaluate_corpus
 from .timers import TimerService
+from .telegram import TelegramService
 from .tools import RenToolRouter
 from .xiaozhi import XiaoZhiManager
 
@@ -58,14 +61,19 @@ class Runtime:
         self.events = EventHub()
         self.memory = MemoryStore(self.database)
         self.profile = UserProfileService(self.database)
+        self.graph = GraphMemoryService(self.database, settings.data_dir)
         self.curator = MemoryCurator(
             self.database,
             self.memory,
             self.events,
             settings.data_dir / "memory" / "briefing.md",
+            graph=self.graph,
         )
         self.jobs = JobDirector(self.database, self.events)
         self.timers = TimerService(self.database, self.events)
+        self.telegram = TelegramService(
+            self.database, self.events, settings.telegram, settings.data_dir
+        )
         self.persona = PersonaService(self.database, settings.timezone)
         self.proactive = ProactiveIntelligenceService(
             self.database, self.events, self.jobs, alert_callback=self._handle_proactive_alert
@@ -79,6 +87,7 @@ class Runtime:
             settings.data_dir / "research" / "briefing.md",
             settings.timezone,
             curator=self.curator,
+            graph=self.graph,
         )
         self.integrations = IntegrationManager(settings.data_dir, self.proactive)
         self.permissions = PermissionEngine(settings.permissions)
@@ -105,6 +114,12 @@ class Runtime:
             project_root, settings.data_dir / "workspace"
         )
         self.capabilities = CapabilityService(project_root)
+        self.skills = SkillService(
+            self.database,
+            settings.data_dir,
+            self.capabilities,
+            graph=self.graph,
+        )
         self.tools = RenToolRouter(
             self.jobs,
             self.memory,
@@ -125,8 +140,15 @@ class Runtime:
             company=self.company,
             agy=self.agy,
             profile=self.profile,
+            graph=self.graph,
+            skills=self.skills,
+            telegram=self.telegram,
         )
         self.xiaozhi = XiaoZhiManager(settings, self.events, self.tools)
+        self.tools.set_agent_status_provider(
+            lambda: {role.value: self.xiaozhi.status(role) for role in AgentRole}
+        )
+        self.telegram.set_inbound_handler(self.xiaozhi.notify_external_message)
         self.xiaozhi.set_conversation_observer(self._record_conversation_event)
         self.ambient = AmbientObserver(
             self.events,
@@ -219,7 +241,14 @@ class Runtime:
                 job.id,
                 {"event": f"job_{job.state.value}", "error": str(exc)},
             )
-        await self.xiaozhi.notify_job_result(job)
+        await asyncio.gather(
+            self.xiaozhi.notify_job_result(job),
+            self.telegram.send_message(
+                f"Ren background work {job.state.value}: {job.goal}\n"
+                f"{job.progress or job.error or 'Open Ren for the full result.'}"
+            ),
+            return_exceptions=True,
+        )
 
     async def _notify_timer(self, timer: Any) -> None:
         try:
@@ -231,7 +260,11 @@ class Runtime:
                 str(getattr(timer, "id", None)),
                 {"event": "timer_fired", "error": str(exc)},
             )
-        await self.xiaozhi.notify_timer(timer)
+        await asyncio.gather(
+            self.xiaozhi.notify_timer(timer),
+            self.telegram.send_message(f"Timer finished: {timer.label}"),
+            return_exceptions=True,
+        )
 
     async def _notify_research_finding(self, finding: dict[str, Any]) -> bool:
         try:
@@ -243,11 +276,24 @@ class Runtime:
                 str(finding.get("id")),
                 {"event": "research_finding", "error": str(exc)},
             )
-        return await self.xiaozhi.notify_research_finding(finding)
+        delivered = await asyncio.gather(
+            self.xiaozhi.notify_research_finding(finding),
+            self.telegram.send_message(
+                "Ren Research: "
+                f"{finding.get('title', 'New finding')}\n"
+                f"{finding.get('why_it_matters') or finding.get('summary') or ''}"
+            ),
+            return_exceptions=True,
+        )
+        return any(result is True for result in delivered)
 
     async def start(self) -> None:
         await self.database.initialize()
         await self.preferences.initialize()
+        await self.graph.initialize()
+        await self.skills.initialize()
+        if self.tools.skills is not None:
+            self.tools._load_cached_skills_sync()
         await self.persona.initialize()
         await self.persona.ensure_persona_seed(self.memory)
         await self.memory.start_session(metadata={"source": "ren-core"})
@@ -257,6 +303,7 @@ class Runtime:
         if self.permissions.full_control:
             await self.jobs.release_approval_holds()
         await self.xiaozhi.start()
+        await self.telegram.start()
         await self.research.start()
         await self.timers.start()
         await self.jobs.start()
@@ -269,7 +316,10 @@ class Runtime:
     async def stop(self) -> None:
         await self.prepare_shutdown()
         await asyncio.gather(
-            self.integrations.close(), self.tools.close(), return_exceptions=True
+            self.integrations.close(),
+            self.telegram.close(),
+            self.tools.close(),
+            return_exceptions=True,
         )
 
     async def prepare_shutdown(self) -> dict[str, Any]:
@@ -287,6 +337,7 @@ class Runtime:
                 self._memory_maintenance_task = None
             shutdown_results = await asyncio.gather(
                 self.integrations.stop(),
+                self.telegram.stop(),
                 self.proactive.stop(),
                 self.research.stop(),
                 self.jobs.stop(),
@@ -342,6 +393,7 @@ class Runtime:
                 if self.permissions.full_control:
                     await self.jobs.release_approval_holds()
                 await self.xiaozhi.start()
+                await self.telegram.start()
                 await self.research.start()
                 await self.timers.start()
                 await self.jobs.start()
@@ -357,6 +409,7 @@ class Runtime:
                 errors.append(str(exc))
                 await asyncio.gather(
                     self.integrations.stop(),
+                    self.telegram.stop(),
                     self.proactive.stop(),
                     self.research.stop(),
                     self.jobs.stop(),
@@ -572,12 +625,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         memory_status = await runtime.memory.statistics()
         curator_status = await runtime.curator.status()
         sandbox_status = await runtime.tools.workspace.sandbox_status()
-        proactive_status, research_status, integration_status, codex_status, capability_status = await asyncio.gather(
+        proactive_status, research_status, integration_status, codex_status, capability_status, telegram_status = await asyncio.gather(
             runtime.proactive.status(),
             runtime.research.status(),
             runtime.integrations.status(),
             runtime.codex.status(),
             runtime.capabilities.status(),
+            runtime.telegram.status(),
         )
         return {
             "shell_connected": runtime.events.connected_tool_shells > 0,
@@ -606,7 +660,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "adaptive_extractor": "Scrapling Fetcher",
             },
             "continuous_research": research_status,
-            "timers": {"available": True, "persistent": True},
+            "timers": {"available": True, "persistent": True, "absolute_scheduling": True},
+            "telegram": telegram_status,
             "memory": {**memory_status, "curator": curator_status},
             "proactive_intelligence": {
                 **proactive_status,
@@ -1192,6 +1247,61 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             reason="api",
         )
 
+    @app.get("/api/v1/graph/status")
+    async def graph_status() -> dict[str, Any]:
+        return await runtime.graph.status()
+
+    @app.post("/api/v1/graph/query")
+    async def graph_query(request: dict[str, Any]) -> dict[str, Any]:
+        return await runtime.graph.query(
+            query_str=str(request.get("query", "")),
+            node_types=request.get("node_types"),
+            limit=int(request.get("limit", 8)),
+            depth=int(request.get("depth", 1)),
+        )
+
+    @app.post("/api/v1/graph/plant")
+    async def graph_plant(request: dict[str, Any]) -> dict[str, Any]:
+        return await runtime.graph.plant_node(
+            node_id=str(request.get("id") or ""),
+            label=str(request.get("label") or ""),
+            node_type=str(request.get("node_type") or "concept"),
+            properties=request.get("properties") or {},
+            source_role=str(request.get("source_role") or "api"),
+        )
+
+    @app.get("/api/v1/graph/neighborhood/{node_id}")
+    async def graph_neighborhood(node_id: str, depth: int = 1) -> dict[str, Any]:
+        return await runtime.graph.get_neighborhood(node_id=node_id, depth=depth)
+
+    @app.get("/api/v1/graph/lessons")
+    async def graph_lessons_get(topic: str = "", outcome: str | None = None, limit: int = 10) -> list[dict[str, Any]]:
+        return await runtime.graph.query_lessons(topic=topic, outcome=outcome, limit=limit)
+
+    @app.post("/api/v1/graph/lessons")
+    async def graph_lessons_record(request: dict[str, Any]) -> dict[str, Any]:
+        return await runtime.graph.record_lesson(
+            topic=str(request.get("topic", "general")),
+            outcome=str(request.get("outcome", "useful")),
+            note=str(request.get("note", "")),
+            context=request.get("context"),
+            source_role=str(request.get("source_role", "api")),
+        )
+
+    @app.post("/api/v1/graph/extract")
+    async def graph_extract(request: dict[str, Any]) -> dict[str, Any]:
+        target_path = str(request.get("target_path", ""))
+        return await runtime.graph.extract_codebase(target_path)
+
+    @app.get("/api/v1/graph/view")
+    async def graph_view() -> Any:
+        from fastapi.responses import HTMLResponse
+        status = await runtime.graph.status()
+        html_path = Path(status["graph_html_path"])
+        if html_path.exists():
+            return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
+        return HTMLResponse(content="<h1>Graph visualizer not ready yet.</h1>")
+
     @app.websocket("/ws/shell")
     async def shell_socket(websocket: WebSocket) -> None:
         key = await runtime.events.attach(websocket)
@@ -1212,9 +1322,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async def receive_audio() -> None:
             while True:
                 incoming = await websocket.receive()
+                if incoming.get("type") == "websocket.disconnect":
+                    return
                 frame = incoming.get("bytes")
                 if frame is not None:
-                    await runtime.xiaozhi.send_audio(role, frame)
+                    try:
+                        await runtime.xiaozhi.send_audio(role, frame)
+                    except Exception:
+                        pass
                     continue
                 text = incoming.get("text")
                 if text:
@@ -1243,6 +1358,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             for task in tasks:
                 task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             runtime.xiaozhi.unsubscribe_audio(role, queue)
 
     return app

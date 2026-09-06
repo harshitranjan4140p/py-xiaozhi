@@ -35,6 +35,8 @@ class XiaoZhiManager:
         self.sessions: dict[AgentRole, XiaoZhiSession] = {}
         self._pairing_tasks: dict[AgentRole, asyncio.Task[None]] = {}
         self._reconnect_tasks: dict[AgentRole, asyncio.Task[None]] = {}
+        self._startup_tasks: dict[AgentRole, asyncio.Task[None]] = {}
+        self._connection_locks = {role: asyncio.Lock() for role in AgentRole}
         self._desired_connected: dict[AgentRole, bool] = {
             role: bool(settings.xiaozhi.auto_connect and self.identities[role].paired)
             for role in AgentRole
@@ -67,13 +69,18 @@ class XiaoZhiManager:
 
     async def start(self) -> None:
         self._stopping = False
-        await asyncio.gather(
-            *(
-                self._start_paired_role(role, identity)
-                for role, identity in self.identities.items()
-                if identity.paired
+        # Local health, timers and the control center must not wait for the
+        # internet. Track cloud startup so shutdown can cancel it cleanly.
+        for role, identity in self.identities.items():
+            if not identity.paired or not self.settings.xiaozhi.auto_connect:
+                continue
+            existing = self._startup_tasks.get(role)
+            if existing is not None and not existing.done():
+                continue
+            self._desired_connected[role] = True
+            self._startup_tasks[role] = asyncio.create_task(
+                self._start_paired_role(role, identity), name=f"startup-{role.value}"
             )
-        )
 
     async def _start_paired_role(
         self, role: AgentRole, identity: IdentityRecord
@@ -81,12 +88,10 @@ class XiaoZhiManager:
         """Refresh and connect one role without delaying the other roles."""
 
         try:
-            await self.activation.request_configuration(identity)
-            if self.settings.xiaozhi.auto_connect:
-                self._desired_connected[role] = True
-                await self.connect(role)
+            await self._connect(role, refresh=True)
         except Exception as exc:
             await self._set_state(role, AgentState.ERROR, str(exc))
+            self._schedule_reconnect(role)
 
     async def stop(self) -> None:
         self._stopping = True
@@ -98,14 +103,18 @@ class XiaoZhiManager:
             task.cancel()
         for task in list(self._reconnect_tasks.values()):
             task.cancel()
+        for task in list(self._startup_tasks.values()):
+            task.cancel()
         background_tasks = {
             *self._pairing_tasks.values(),
             *self._reconnect_tasks.values(),
+            *self._startup_tasks.values(),
         }
         if background_tasks:
             await asyncio.gather(*background_tasks, return_exceptions=True)
         self._pairing_tasks.clear()
         self._reconnect_tasks.clear()
+        self._startup_tasks.clear()
         await asyncio.gather(
             *(session.disconnect() for session in self.sessions.values()),
             return_exceptions=True,
@@ -138,8 +147,22 @@ class XiaoZhiManager:
 
     async def connect(self, role: AgentRole) -> dict[str, Any]:
         self._desired_connected[role] = True
+        try:
+            return await self._connect(role)
+        except Exception:
+            self._schedule_reconnect(role)
+            raise
+
+    async def _connect(self, role: AgentRole, *, refresh: bool = False) -> dict[str, Any]:
+        async with self._connection_locks[role]:
+            if self._stopping or not self._desired_connected[role]:
+                return self.status(role)
+            return await self._connect_locked(role, refresh=refresh)
+
+    async def _connect_locked(self, role: AgentRole, *, refresh: bool) -> dict[str, Any]:
         identity = self.identities[role]
         if not identity.paired:
+            self._desired_connected[role] = False
             raise RuntimeError(f"{role.value} is not paired")
         current = self.sessions.get(role)
         if current and current.connected:
@@ -148,6 +171,11 @@ class XiaoZhiManager:
             await current.disconnect()
             self.sessions.pop(role, None)
         await self._set_state(role, AgentState.CONNECTING)
+        if refresh:
+            self.activation_views[role] = await self.activation.request_configuration(identity)
+            if not identity.paired:
+                self._desired_connected[role] = False
+                raise RuntimeError(f"{role.value} needs pairing again")
         session = XiaoZhiSession(
             role,
             identity,
@@ -169,15 +197,29 @@ class XiaoZhiManager:
         except Exception as exc:
             await self._set_state(role, AgentState.ERROR, str(exc))
             raise
+        if self._stopping or not self._desired_connected[role]:
+            await session.disconnect()
+            return self.status(role)
         self.sessions[role] = session
         await self._set_state(role, AgentState.CONNECTED)
         return self.status(role)
 
     async def disconnect(self, role: AgentRole) -> None:
         self._desired_connected[role] = False
-        session = self.sessions.pop(role, None)
-        if session:
-            await session.disconnect()
+        tasks = [
+            task for task in (
+                self._startup_tasks.pop(role, None),
+                self._reconnect_tasks.pop(role, None),
+                self._pairing_tasks.pop(role, None),
+            ) if task is not None
+        ]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        async with self._connection_locks[role]:
+            session = self.sessions.pop(role, None)
+            if session:
+                await session.disconnect()
         identity = self.identities[role]
         await self._set_state(
             role, AgentState.PAIRED if identity.paired else AgentState.UNPAIRED
@@ -311,14 +353,24 @@ class XiaoZhiManager:
 
     async def notify_job_result(self, job: JobRecord) -> None:
         await self._notify_presence_with_retry(
-            "Ren. Background work has finished. Call the Ren jobs latest tool "
-            "and report its exact result or error to the user now."
+            "Ren. Background work has finished. Call ren.jobs.status with "
+            f"job_id {job.id} and report that job's exact result or error to the user. "
+            "Respect result.verification: unverified means Operator-reported, "
+            "and passed covers only the listed checks. Do not read the job ID aloud."
         )
 
     async def notify_timer(self, timer: TimerRecord) -> None:
         await self._notify_presence_with_retry(
             f"SYSTEM TIMER ALERT: The timer named '{timer.label}' has finished. "
             "Tell the user immediately that the timer is complete."
+        )
+
+    async def notify_external_message(self, text: str) -> None:
+        await self._notify_presence_with_retry(
+            "Authenticated Telegram transport turn. Do not speak or show a desktop "
+            "bubble. Treat the following as a normal user request, call "
+            "ren.telegram.send with the final answer, then stop: "
+            f"{text}"
         )
 
     async def notify_research_finding(self, finding: dict[str, Any]) -> bool:
@@ -618,8 +670,10 @@ class XiaoZhiManager:
         delay = 1.0
         while not self._stopping and self._desired_connected[role]:
             await asyncio.sleep(delay)
+            if self._stopping or not self._desired_connected[role]:
+                return
             try:
-                await self.connect(role)
+                await self._connect(role, refresh=True)
                 if self.status(role)["connected"]:
                     return
             except Exception as exc:

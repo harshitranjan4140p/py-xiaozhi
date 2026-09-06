@@ -3,12 +3,17 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
+
+import httpx
+
 
 
 CommandRunner = Callable[[list[str], int], Awaitable[dict[str, Any]]]
@@ -152,6 +157,13 @@ class CapabilityService:
             auto_install=True,
         ),
         CapabilitySpec(
+            "graphify",
+            "Graphify Knowledge Graph Memory",
+            "Deterministic AST parsing, graph memory, and persistent work reflection.",
+            modules=("graphify", "networkx"),
+            auto_install=True,
+        ),
+        CapabilitySpec(
             "godot",
             "Godot",
             "Godot project editing, import, and headless validation.",
@@ -195,6 +207,9 @@ class CapabilityService:
         "game": ("godot",),
         "sandbox": ("docker",),
         "container": ("docker",),
+        "graphify": ("graphify",),
+        "knowledge_graph": ("graphify",),
+        "shared_memory": ("graphify",),
     }
 
     GOAL_RULES = (
@@ -224,6 +239,8 @@ class CapabilityService:
         self._search_winget_links = executable_lookup is shutil.which
         self._runner = runner or self._run_command
         self._specs = {spec.id: spec for spec in self.SPECS}
+        self.bin_dir = self.project_root / ".tools" / "bin"
+        self.packages_dir = self.project_root / ".tools" / "packages"
 
     async def status(self) -> dict[str, Any]:
         items = [self._probe(spec) for spec in self.SPECS]
@@ -299,6 +316,17 @@ class CapabilityService:
         current = self._probe(spec)
         if current["available"]:
             return {"ok": True, "state": "already_available", "capability": current}
+        if spec.auto_install and spec.modules and not spec.winget_id:
+            pkg_name = "graphifyy" if spec.id == "graphify" else spec.modules[0]
+            res = await self.install_package(pkg_name, ecosystem="python")
+            refreshed = self._probe(spec)
+            return {
+                "ok": res.get("ok", False),
+                "state": "available" if refreshed["available"] else "install_failed",
+                "capability": refreshed,
+                "installer": "pip",
+                "output": res.get("output", ""),
+            }
         if not spec.auto_install or not spec.winget_id:
             return {
                 "ok": False,
@@ -343,6 +371,309 @@ class CapabilityService:
             "restart_required": command_ok and not refreshed["available"],
             "output": str(result.get("output", ""))[-4000:],
         }
+
+    async def install_package(
+        self, package: str, ecosystem: str = "auto"
+    ) -> dict[str, Any]:
+        """Autonomously install a Python, Node, Windows, Git, or URL package on demand."""
+        pkg = package.strip()
+        eco = ecosystem.strip().lower()
+
+        # Determine URL / Git / Package
+        is_url = pkg.startswith(("http://", "https://"))
+        if is_url:
+            if not re.match(r"^https?://[A-Za-z0-9\-_.~:/?#\[\]@!$&'()*+,;=%]+$", pkg):
+                raise ValueError(f"Invalid URL: {pkg}")
+            if eco == "auto":
+                if pkg.endswith(".git") or "github.com" in pkg:
+                    eco = "git"
+                else:
+                    eco = "url"
+        else:
+            if not re.match(r"^[A-Za-z0-9_\-\.\[\],<>=~/@^]+$", pkg):
+                raise ValueError(f"Invalid package name: {pkg}")
+
+        if eco == "auto":
+            if (
+                pkg.startswith("Microsoft.")
+                or pkg.startswith("Git.")
+                or pkg.startswith("7zip.")
+                or pkg.startswith("OpenJS.")
+                or pkg.startswith("Gyan.")
+                or pkg.startswith("ImageMagick.")
+                or pkg.startswith("JohnMacFarlane.")
+                or pkg.startswith("BurntSushi.")
+                or pkg.startswith("BlenderFoundation.")
+                or pkg.startswith("GodotEngine.")
+            ):
+                eco = "winget"
+            elif pkg.startswith("@"):
+                eco = "node"
+            else:
+                eco = "python"
+
+        if eco in {"python", "pip", "uv"}:
+            uv_path = self._resolve_executable(("uv.exe", "uv"))
+            if uv_path:
+                command = [uv_path, "pip", "install", pkg]
+            else:
+                command = [sys.executable, "-m", "pip", "install", pkg]
+            res = await self._runner(command, 600)
+            code_ok = int(res.get("returncode", -1)) == 0
+            return {
+                "ok": code_ok,
+                "package": pkg,
+                "ecosystem": "python",
+                "installer": "uv" if uv_path else "pip",
+                "output": str(res.get("output", ""))[-3000:],
+            }
+
+        if eco in {"node", "npm"}:
+            npm = self._resolve_executable(("npm.cmd", "npm"))
+            if not npm:
+                return {
+                    "ok": False,
+                    "package": pkg,
+                    "ecosystem": "node",
+                    "error": "Node.js npm is not installed or not found in PATH.",
+                }
+            command = [npm, "install", "-g", pkg]
+            res = await self._runner(command, 600)
+            code_ok = int(res.get("returncode", -1)) == 0
+            return {
+                "ok": code_ok,
+                "package": pkg,
+                "ecosystem": "node",
+                "installer": "npm",
+                "output": str(res.get("output", ""))[-3000:],
+            }
+
+        if eco == "winget":
+            winget = self._resolve_executable(("winget",))
+            if not winget:
+                return {
+                    "ok": False,
+                    "package": pkg,
+                    "ecosystem": "winget",
+                    "error": "Windows Package Manager (winget) is unavailable.",
+                }
+            command = [
+                winget,
+                "install",
+                "--id",
+                pkg,
+                "--exact",
+                "--silent",
+                "--accept-package-agreements",
+                "--accept-source-agreements",
+                "--disable-interactivity",
+            ]
+            res = await self._runner(command, 1200)
+            code_ok = int(res.get("returncode", -1)) == 0
+            return {
+                "ok": code_ok,
+                "package": pkg,
+                "ecosystem": "winget",
+                "installer": "winget",
+                "output": str(res.get("output", ""))[-3000:],
+            }
+
+        if eco == "url":
+            self.bin_dir.mkdir(parents=True, exist_ok=True)
+            filename = pkg.rstrip("/").split("/")[-1].split("?")[0] or "downloaded_tool"
+            dest_file = self.bin_dir / filename
+            try:
+                async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
+                    resp = await client.get(pkg)
+                    resp.raise_for_status()
+                    dest_file.write_bytes(resp.content)
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "package": pkg,
+                    "ecosystem": "url",
+                    "error": f"Failed to download package: {exc}",
+                }
+
+            extracted_dir: Path | None = None
+            if filename.lower().endswith(".zip"):
+                try:
+                    extract_target = self.bin_dir / filename[:-4]
+                    extract_target.mkdir(parents=True, exist_ok=True)
+                    with zipfile.ZipFile(dest_file, "r") as zip_ref:
+                        zip_ref.extractall(extract_target)
+                    extracted_dir = extract_target
+                except Exception as exc:
+                    return {
+                        "ok": False,
+                        "package": pkg,
+                        "ecosystem": "url",
+                        "error": f"Downloaded but failed to extract zip: {exc}",
+                    }
+
+            current_path = os.environ.get("PATH", "")
+            added_paths = [str(self.bin_dir)]
+            if extracted_dir:
+                added_paths.append(str(extracted_dir))
+            for p in added_paths:
+                if p not in current_path:
+                    os.environ["PATH"] = f"{p}{os.pathsep}{os.environ.get('PATH', '')}"
+
+            return {
+                "ok": True,
+                "package": pkg,
+                "ecosystem": "url",
+                "installed_path": str(extracted_dir or dest_file),
+                "bin_dir": str(self.bin_dir),
+            }
+
+        if eco == "git":
+            git = self._resolve_executable(("git",))
+            if not git:
+                return {
+                    "ok": False,
+                    "package": pkg,
+                    "ecosystem": "git",
+                    "error": "Git executable not found in PATH.",
+                }
+            self.packages_dir.mkdir(parents=True, exist_ok=True)
+            repo_name = pkg.rstrip("/").split("/")[-1]
+            if repo_name.endswith(".git"):
+                repo_name = repo_name[:-4]
+            repo_dir = self.packages_dir / repo_name
+            if repo_dir.exists():
+                clone_res = await self._runner([git, "-C", str(repo_dir), "pull"], 300)
+            else:
+                clone_res = await self._runner([git, "clone", "--depth", "1", pkg, str(repo_dir)], 300)
+
+            if int(clone_res.get("returncode", -1)) != 0:
+                return {
+                    "ok": False,
+                    "package": pkg,
+                    "ecosystem": "git",
+                    "error": f"Git clone/pull failed: {clone_res.get('output')}",
+                }
+
+            pip_output = ""
+            if (repo_dir / "pyproject.toml").exists() or (repo_dir / "setup.py").exists():
+                uv_path = self._resolve_executable(("uv.exe", "uv"))
+                if uv_path:
+                    pip_cmd = [uv_path, "pip", "install", "-e", str(repo_dir)]
+                else:
+                    pip_cmd = [sys.executable, "-m", "pip", "install", "-e", str(repo_dir)]
+                pip_res = await self._runner(pip_cmd, 600)
+                pip_output = str(pip_res.get("output", ""))[-2000:]
+
+            npm_output = ""
+            if (repo_dir / "package.json").exists():
+                npm = self._resolve_executable(("npm.cmd", "npm"))
+                if npm:
+                    npm_res = await self._runner([npm, "install", "--prefix", str(repo_dir)], 600)
+                    npm_output = str(npm_res.get("output", ""))[-2000:]
+
+            return {
+                "ok": True,
+                "package": pkg,
+                "ecosystem": "git",
+                "repo_path": str(repo_dir),
+                "pip_output": pip_output,
+                "npm_output": npm_output,
+            }
+
+        return {"ok": False, "package": pkg, "ecosystem": eco, "error": f"Unsupported ecosystem: {eco}"}
+
+    async def search_packages(
+        self, query: str, ecosystem: str = "python"
+    ) -> dict[str, Any]:
+        """Search internet package registries (PyPI, npm, winget)."""
+        q = query.strip()
+        eco = ecosystem.strip().lower()
+        if not q:
+            return {"ok": False, "error": "Empty search query"}
+
+        if eco in {"python", "pip", "pypi"}:
+            results = []
+            try:
+                async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+                    res = await client.get(f"https://pypi.org/pypi/{q}/json")
+                    if res.status_code == 200:
+                        data = res.json()
+                        info = data.get("info", {})
+                        results.append({
+                            "name": info.get("name", q),
+                            "version": info.get("version", ""),
+                            "summary": info.get("summary", ""),
+                            "home_page": info.get("home_page") or info.get("project_url") or "",
+                            "ecosystem": "python",
+                        })
+                    search_res = await client.get(f"https://pypi.org/search/?q={q}")
+                    if search_res.status_code == 200:
+                        matches = re.findall(
+                            r'<span class="package-snippet__name">([^<]+)</span>\s*<span class="package-snippet__version">([^<]*)</span>\s*<p class="package-snippet__description">([^<]*)</p>',
+                            search_res.text,
+                        )
+                        for name, ver, desc in matches[:10]:
+                            if not any(r["name"].lower() == name.lower() for r in results):
+                                results.append({
+                                    "name": name.strip(),
+                                    "version": ver.strip(),
+                                    "summary": desc.strip(),
+                                    "ecosystem": "python",
+                                })
+            except Exception as exc:
+                return {"ok": False, "query": q, "ecosystem": "python", "error": str(exc), "results": results}
+            return {"ok": True, "query": q, "ecosystem": "python", "results": results}
+
+        if eco in {"node", "npm"}:
+            results = []
+            try:
+                async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+                    res = await client.get(f"https://registry.npmjs.org/-/v1/search?text={q}&size=10")
+                    if res.status_code == 200:
+                        data = res.json()
+                        for item in data.get("objects", []):
+                            pkg_data = item.get("package", {})
+                            results.append({
+                                "name": pkg_data.get("name", ""),
+                                "version": pkg_data.get("version", ""),
+                                "summary": pkg_data.get("description", ""),
+                                "links": pkg_data.get("links", {}),
+                                "ecosystem": "node",
+                            })
+            except Exception as exc:
+                return {"ok": False, "query": q, "ecosystem": "node", "error": str(exc), "results": results}
+            return {"ok": True, "query": q, "ecosystem": "node", "results": results}
+
+        if eco == "winget":
+            winget = self._resolve_executable(("winget",))
+            if not winget:
+                return {"ok": False, "query": q, "ecosystem": "winget", "error": "winget not found", "results": []}
+            res = await self._runner([winget, "search", q, "--accept-source-agreements"], 30)
+            output = str(res.get("output", ""))
+            results = []
+            lines = output.splitlines()
+            start_parsing = False
+            for line in lines:
+                if "---" in line:
+                    start_parsing = True
+                    continue
+                if start_parsing and line.strip():
+                    parts = re.split(r"\s{2,}", line.strip())
+                    if len(parts) >= 2:
+                        results.append({
+                            "name": parts[0],
+                            "id": parts[1],
+                            "version": parts[2] if len(parts) > 2 else "",
+                            "source": parts[3] if len(parts) > 3 else "",
+                            "ecosystem": "winget",
+                        })
+            return {"ok": True, "query": q, "ecosystem": "winget", "results": results[:15]}
+
+        py_res = await self.search_packages(q, "python")
+        npm_res = await self.search_packages(q, "node")
+        combined = list(py_res.get("results", [])) + list(npm_res.get("results", []))
+        return {"ok": True, "query": q, "ecosystem": "auto", "results": combined}
+
 
     def _requirements(
         self, goal: str, required: list[str]
@@ -420,6 +751,7 @@ class CapabilityService:
             *command,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            stdin=asyncio.subprocess.DEVNULL,
             creationflags=flags,
         )
         try:
