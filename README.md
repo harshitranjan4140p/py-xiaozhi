@@ -47,6 +47,9 @@ that audio is not played to the user.
   asks Ren to operate the current tab; normal web work uses Ren's own profile.
 - Ren records tool activity in its local audit database and remains bound by
   the permissions of the signed-in Windows account.
+- MCP can be checked from any agent with `ren.mcp.health` or locally through
+  `GET /api/v1/mcp/health`; it verifies every role's tool catalog, schemas,
+  handlers, XiaoZhi payload pages, live readiness, and recent failures.
 - User-file tools (`ren.files.list/read/write/delete`) work only inside
   approved absolute roots (default: the Windows user profile and the Ren
   project folder; extendable under `[files] roots`). Ren's own identities,
@@ -103,9 +106,16 @@ running quietly. Press `Escape` to clear on-screen annotation overlays.
 For private Telegram delivery, double-click `configure-telegram.bat`, paste the
 BotFather token into the hidden prompt, and send the displayed one-time `/start`
 code to the bot. The token stays in `data/secrets`, outside configuration, logs,
-events, and AI context. Ren can then send timer alerts, finished-work summaries,
-high-value Research findings, and explicit messages to the paired chat. Send
-`/status` or `/ping` to check that the background service is alive.
+events, and AI context. The paired chat is a two-way phone interface: every
+authenticated message is routed to Presence and answered back to that turn. Ren
+only sends timer alerts, requested-work summaries, explicitly important Research
+answers, and messages you directly asked it to send. Connection, reconnection,
+retry, heartbeat, delegation, and routine-research chatter stays silent. Send
+`/status` or `/ping` to check that the background service is alive. Incoming
+Telegram turns are persisted before dispatch, correlated to an exact Presence
+reply, retried after dropped agent turns, and answered with a clear recovery
+message instead of going silent. Ren can also send a Telegram voice note; if the
+local voice renderer is unavailable, the same reply falls back to text.
 
 To keep Ren available whenever Windows is signed in, double-click
 `install-autostart.bat` once. It installs a per-user Scheduled Task with automatic

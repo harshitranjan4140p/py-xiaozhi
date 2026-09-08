@@ -75,7 +75,88 @@ def _result(payload: Any, *, error: bool = False) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": error}
 
 
+def _validate_schema_value(
+    value: Any,
+    schema: dict[str, Any],
+    path: str,
+    root: dict[str, Any],
+) -> None:
+    """Validate the JSON-Schema subset used by Ren's MCP tools."""
+
+    reference = schema.get("$ref")
+    if isinstance(reference, str) and reference.startswith("#/$defs/"):
+        target = root.get("$defs", {}).get(reference.removeprefix("#/$defs/"))
+        if isinstance(target, dict):
+            _validate_schema_value(value, target, path, root)
+        return
+    expected = schema.get("type")
+    valid = {
+        "object": isinstance(value, dict),
+        "array": isinstance(value, list),
+        "string": isinstance(value, str),
+        "boolean": isinstance(value, bool),
+        "integer": isinstance(value, int) and not isinstance(value, bool),
+        "number": isinstance(value, (int, float)) and not isinstance(value, bool),
+    }
+    if expected in valid and not valid[expected]:
+        raise ValueError(f"{path} must be {expected}")
+    if "enum" in schema and value not in schema["enum"]:
+        raise ValueError(f"{path} must be one of {schema['enum']}")
+    if isinstance(value, str):
+        if len(value) < int(schema.get("minLength", 0)):
+            raise ValueError(f"{path} is too short")
+        if "maxLength" in schema and len(value) > int(schema["maxLength"]):
+            raise ValueError(f"{path} is too long")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if "minimum" in schema and value < schema["minimum"]:
+            raise ValueError(f"{path} is below the minimum")
+        if "maximum" in schema and value > schema["maximum"]:
+            raise ValueError(f"{path} is above the maximum")
+    if isinstance(value, list):
+        if len(value) < int(schema.get("minItems", 0)):
+            raise ValueError(f"{path} has too few items")
+        if "maxItems" in schema and len(value) > int(schema["maxItems"]):
+            raise ValueError(f"{path} has too many items")
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            for index, item in enumerate(value):
+                _validate_schema_value(item, item_schema, f"{path}[{index}]", root)
+    if isinstance(value, dict):
+        properties = schema.get("properties") or {}
+        for required in schema.get("required") or []:
+            if required not in value:
+                raise ValueError(f"{path}.{required} is required")
+        if schema.get("additionalProperties") is False:
+            unknown = sorted(set(value) - set(properties))
+            if unknown:
+                raise ValueError(f"{path} has unknown fields: {', '.join(unknown)}")
+        for key, item in value.items():
+            item_schema = properties.get(key)
+            if isinstance(item_schema, dict):
+                _validate_schema_value(item, item_schema, f"{path}.{key}", root)
+
+
 class RenToolRouter:
+    ESSENTIAL_TOOL_ORDER = (
+        "ren.context.query",
+        "ren.mcp.health",
+        "ren.tools.catalog",
+        "ren.agents.capabilities",
+        "ren.timer.set",
+        "ren.timer.list",
+        "ren.timer.cancel",
+        "ren.telegram.reply",
+        "ren.telegram.send",
+        "ren.telegram.status",
+        "ren.screen.context",
+        "ren.apps.open",
+        "ren.system.specs",
+        "ren.system.performance",
+        "ren.system.processes",
+        "ren.shell.execute",
+        "ren.jobs.delegate",
+        "ren.jobs.status",
+    )
     USER_BROWSER_PROCESSES = {
         "msedge.exe",
         "chrome.exe",
@@ -143,6 +224,7 @@ class RenToolRouter:
         self._tool_timings: deque[dict[str, Any]] = deque(maxlen=200)
         self._handlers: dict[str, ToolHandler] = {
             "ren.context.query": self._context_query,
+            "ren.mcp.health": self._mcp_health,
             "ren.runtime.performance": self._runtime_performance,
             "ren.preferences.status": self._preferences_status,
             "ren.profile.list": self._profile_list,
@@ -180,6 +262,7 @@ class RenToolRouter:
             "ren.timer.cancel": self._timer_cancel,
             "ren.telegram.status": self._telegram_status,
             "ren.telegram.send": self._telegram_send,
+            "ren.telegram.reply": self._telegram_reply,
             "ren.jobs.delegate": self._jobs_delegate,
             "ren.jobs.status": self._jobs_status,
             "ren.jobs.latest": self._jobs_latest,
@@ -331,6 +414,7 @@ class RenToolRouter:
     async def list_tools(self, role: AgentRole) -> list[dict[str, Any]]:
         presence = {
             "ren.context.query",
+            "ren.mcp.health",
             "ren.runtime.performance",
             "ren.preferences.status",
             "ren.profile.list",
@@ -361,6 +445,7 @@ class RenToolRouter:
             "ren.timer.cancel",
             "ren.telegram.status",
             "ren.telegram.send",
+            "ren.telegram.reply",
             "ren.jobs.delegate",
             "ren.jobs.status",
             "ren.jobs.latest",
@@ -425,6 +510,7 @@ class RenToolRouter:
         }
         operator = {
             "ren.context.query",
+            "ren.mcp.health",
             "ren.runtime.performance",
             "ren.preferences.status",
             "ren.profile.list",
@@ -569,6 +655,7 @@ class RenToolRouter:
         }
         memory_agent = {
             "ren.context.query",
+            "ren.mcp.health",
             "ren.preferences.status",
             "ren.persona.status",
             "ren.memory.context",
@@ -595,6 +682,7 @@ class RenToolRouter:
             "ren.skills.inspect",
         }
         research_agent = {
+            "ren.mcp.health",
             "ren.tools.catalog",
             "ren.time.now",
             "ren.research.collect",
@@ -615,9 +703,9 @@ class RenToolRouter:
         # The Memory agent is a curator, not a third desktop operator. Keep this
         # boundary even when full-control mode expands Presence and Operator.
         if role is AgentRole.MEMORY:
-            return [self._schemas[name] for name in sorted(memory_agent)]
+            return self._ordered_tools(memory_agent)
         if role is AgentRole.RESEARCH:
-            return [self._schemas[name] for name in sorted(research_agent)]
+            return self._ordered_tools(research_agent)
         custom_skills = {name for name in self._schemas if name.startswith("ren.skill.")}
         presence.update(custom_skills)
         operator.update(custom_skills)
@@ -628,7 +716,12 @@ class RenToolRouter:
             allowed = (presence | operator) - {"ren.jobs.request_approval"}
         else:
             allowed = presence if role is AgentRole.PRESENCE else operator
-        return [self._schemas[name] for name in sorted(allowed)]
+        return self._ordered_tools(allowed)
+
+    def _ordered_tools(self, allowed: set[str]) -> list[dict[str, Any]]:
+        priority = [name for name in self.ESSENTIAL_TOOL_ORDER if name in allowed]
+        remaining = sorted(allowed - set(priority))
+        return [self._schemas[name] for name in priority + remaining]
 
     async def call_tool(
         self, role: AgentRole, name: str, arguments: dict[str, Any]
@@ -637,7 +730,24 @@ class RenToolRouter:
         handler = self._handlers.get(name)
         visible = {tool["name"] for tool in await self.list_tools(role)}
         if handler is None or name not in visible:
-            return _result({"error": f"Tool is unavailable to {role.value}: {name}"}, error=True)
+            response = _result(
+                {"error": f"Tool is unavailable to {role.value}: {name}"}, error=True
+            )
+            await self._record_tool_call(role, name, arguments, started, response)
+            return response
+        try:
+            _validate_schema_value(
+                arguments,
+                self._schemas[name]["inputSchema"],
+                "arguments",
+                self._schemas[name]["inputSchema"],
+            )
+        except ValueError as exc:
+            response = _result(
+                {"error": f"Invalid arguments for {name}: {exc}"}, error=True
+            )
+            await self._record_tool_call(role, name, arguments, started, response)
+            return response
         heartbeat: asyncio.Task[None] | None = None
         active_job_id: str | None = None
         if role is AgentRole.OPERATOR:
@@ -647,25 +757,65 @@ class RenToolRouter:
                 name=f"operator-tool-heartbeat-{name}",
             )
         try:
-            payload = await handler(role, {**arguments, "_tool_name": name})
+            timeout_seconds = 55 if role is AgentRole.PRESENCE else 300
+            async with asyncio.timeout(timeout_seconds):
+                payload = await handler(role, {**arguments, "_tool_name": name})
             if active_job_id is not None:
                 await self.jobs.record_tool_checkpoint(active_job_id, name, payload)
-            return _result(payload)
-        except Exception as exc:
-            return _result({"error": str(exc)}, error=True)
-        finally:
-            self._tool_timings.append(
+            response = _result(payload)
+            return response
+        except TimeoutError:
+            response = _result(
                 {
-                    "name": name,
-                    "role": role.value,
-                    "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
-                    "at": datetime.now().astimezone().isoformat(),
-                }
+                    "error": (
+                        f"{name} timed out. Delegate long work with ren.jobs.delegate."
+                    )
+                },
+                error=True,
             )
+            return response
+        except Exception as exc:
+            response = _result({"error": str(exc)}, error=True)
+            return response
+        finally:
             if heartbeat is not None:
                 heartbeat.cancel()
                 await asyncio.gather(heartbeat, return_exceptions=True)
                 await self.jobs.heartbeat_operator(name)
+            if "response" in locals():
+                await self._record_tool_call(role, name, arguments, started, response)
+
+    async def _record_tool_call(
+        self,
+        role: AgentRole,
+        name: str,
+        arguments: dict[str, Any],
+        started: float,
+        response: dict[str, Any],
+    ) -> None:
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        is_error = bool(response.get("isError"))
+        sample = {
+            "name": name,
+            "role": role.value,
+            "elapsed_ms": elapsed_ms,
+            "ok": not is_error,
+            "at": datetime.now().astimezone().isoformat(),
+        }
+        self._tool_timings.append(sample)
+        try:
+            await self.jobs.db.audit(
+                role.value,
+                "mcp.tool_failed" if is_error else "mcp.tool_completed",
+                name,
+                {
+                    "elapsed_ms": elapsed_ms,
+                    "argument_keys": sorted(str(key) for key in arguments),
+                },
+            )
+        except Exception:
+            # Diagnostics must never turn a successful tool into a failed call.
+            pass
 
     async def _pulse_operator_lease(self, tool_name: str) -> None:
         while True:
@@ -856,6 +1006,147 @@ class RenToolRouter:
             "context_cache_entries": len(self._context_cache),
             "recent": samples[-20:],
         }
+
+    async def mcp_health(self) -> dict[str, Any]:
+        """Validate the advertised MCP contract and summarize live transport health."""
+
+        # Import locally so the router remains usable without constructing a
+        # XiaoZhi session and to keep the protocol's one pagination algorithm.
+        from .xiaozhi.session import XiaoZhiSession
+
+        role_reports: dict[str, dict[str, Any]] = {}
+        contract_errors: list[str] = []
+        all_visible: set[str] = set()
+        for agent_role in AgentRole:
+            tools = await self.list_tools(agent_role)
+            names = [str(tool.get("name") or "") for tool in tools]
+            all_visible.update(names)
+            duplicate_names = sorted(
+                {name for name in names if name and names.count(name) > 1}
+            )
+            missing_handlers = sorted(
+                name for name in names if name not in self._handlers
+            )
+            malformed_schemas = sorted(
+                name
+                for name, tool in zip(names, tools)
+                if not name
+                or not isinstance(tool.get("description"), str)
+                or not isinstance(tool.get("inputSchema"), dict)
+                or tool.get("inputSchema", {}).get("type") != "object"
+            )
+
+            cursor = ""
+            pages = 0
+            page_bytes: list[int] = []
+            paged_names: list[str] = []
+            seen_cursors: set[str] = set()
+            try:
+                while True:
+                    if cursor in seen_cursors:
+                        raise ValueError(f"repeated cursor: {cursor}")
+                    seen_cursors.add(cursor)
+                    page = XiaoZhiSession._paginate_tools(tools, cursor)
+                    envelope = {
+                        "session_id": "health-check",
+                        "type": "mcp",
+                        "payload": {
+                            "jsonrpc": "2.0",
+                            "id": pages + 1,
+                            "result": page,
+                        },
+                    }
+                    size = len(
+                        json.dumps(
+                            envelope, ensure_ascii=False, separators=(",", ":")
+                        ).encode("utf-8")
+                    )
+                    page_bytes.append(size)
+                    if size >= 8000:
+                        raise ValueError(f"page is {size} bytes (limit is 7999)")
+                    pages += 1
+                    paged_names.extend(
+                        str(tool.get("name") or "") for tool in page["tools"]
+                    )
+                    cursor = str(page.get("nextCursor") or "")
+                    if not cursor:
+                        break
+                if paged_names != names:
+                    raise ValueError("pagination changed tool order or coverage")
+            except ValueError as exc:
+                contract_errors.append(f"{agent_role.value}: {exc}")
+
+            issues = duplicate_names + missing_handlers + malformed_schemas
+            if duplicate_names:
+                contract_errors.append(
+                    f"{agent_role.value}: duplicate tools: {', '.join(duplicate_names)}"
+                )
+            if missing_handlers:
+                contract_errors.append(
+                    f"{agent_role.value}: tools without handlers: {', '.join(missing_handlers)}"
+                )
+            if malformed_schemas:
+                contract_errors.append(
+                    f"{agent_role.value}: malformed schemas: {', '.join(malformed_schemas)}"
+                )
+            role_reports[agent_role.value] = {
+                "contract_healthy": not issues and paged_names == names,
+                "tool_count": len(tools),
+                "page_count": pages,
+                "largest_page_bytes": max(page_bytes, default=0),
+            }
+
+        missing_schema_handlers = sorted(set(self._schemas) - set(self._handlers))
+        if missing_schema_handlers:
+            contract_errors.append(
+                "schemas without handlers: " + ", ".join(missing_schema_handlers)
+            )
+
+        live = self._agent_status_provider() if self._agent_status_provider else {}
+        live_degradations: list[str] = []
+        agents: dict[str, dict[str, Any]] = {}
+        for agent_role in AgentRole:
+            status = live.get(agent_role.value, {})
+            expected_online = bool(
+                status.get("paired") and status.get("desired_connected")
+            )
+            tools_ready = bool(status.get("tools_ready"))
+            if expected_online and not tools_ready:
+                live_degradations.append(
+                    f"{agent_role.value}: paired and requested online, but MCP tools are not ready"
+                )
+            agents[agent_role.value] = {
+                "paired": bool(status.get("paired")),
+                "desired_connected": bool(status.get("desired_connected")),
+                "connected": bool(status.get("connected")),
+                "tools_ready": tools_ready,
+                "state": status.get("state", "unknown"),
+                "tool_calls": int(status.get("mcp_tool_calls") or 0),
+                "tool_failures": int(status.get("mcp_tool_failures") or 0),
+                "last_tool": str(status.get("last_tool_name") or ""),
+                "last_error": str(status.get("last_tool_error") or ""),
+            }
+
+        samples = list(self._tool_timings)
+        recent_failures = sum(1 for sample in samples[-50:] if not sample["ok"])
+        return {
+            "healthy": not contract_errors and not live_degradations,
+            "contract_healthy": not contract_errors,
+            "live_healthy": not live_degradations,
+            "protocol": "JSON-RPC 2.0 / MCP 2024-11-05 over XiaoZhi WebSocket",
+            "payload_limit_bytes": 8000,
+            "roles": role_reports,
+            "agents": agents,
+            "contract_errors": contract_errors,
+            "live_degradations": live_degradations,
+            "recent_tool_calls": len(samples[-50:]),
+            "recent_tool_failures": recent_failures,
+        }
+
+    async def _mcp_health(
+        self, role: AgentRole, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        return await self.mcp_health()
 
     async def _graph_plant(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
         if self.graph is None:
@@ -1657,10 +1948,37 @@ class RenToolRouter:
         authorization = await self._authorize_external(role, args)
         if authorization is not None:
             return authorization
-        sent = await self.telegram.send_message(str(args["text"]))
+        if args.get("user_requested") is not True:
+            raise ValueError("Telegram sends require an explicit user request")
+        sent = (
+            await self.telegram.send_voice_message(
+                str(args["text"]), kind="user_requested"
+            )
+            if bool(args.get("voice_note", False))
+            else await self.telegram.send_message(
+                str(args["text"]), kind="user_requested"
+            )
+        )
         if not sent:
             raise RuntimeError("Telegram is not configured, paired, or reachable")
         return {"sent": True}
+
+    async def _telegram_reply(
+        self, role: AgentRole, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        if self.telegram is None:
+            raise RuntimeError("Telegram is unavailable")
+        # This is not an unsolicited external action: the unguessable request
+        # ID must already belong to a live, authenticated Telegram turn. The
+        # service performs that correlation, so replies must work even when
+        # general full-control mode is disabled.
+        sent = await self.telegram.reply_to_turn(
+            str(args["request_id"]), str(args["text"]),
+            voice_note=bool(args.get("voice_note", False)),
+        )
+        if not sent:
+            raise RuntimeError("Telegram turn is unknown, finished, or unreachable")
+        return {"sent": True, "request_id": str(args["request_id"])}
 
     async def _jobs_delegate(self, role: AgentRole, args: dict[str, Any]) -> dict[str, Any]:
         context = dict(args.get("context") or {})
@@ -2428,6 +2746,7 @@ class RenToolRouter:
             _tool("ren.persona.opinion.query", "Search or list Ren's opinions and stances on specific topics or keywords.", {"query": string, "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8}}),
             _tool("ren.persona.opinion.form", "Formulate or reinforce a durable Ren opinion under a persona.opinion.* slot with clear reasoning and evidence.", {"key": string, "title": string, "content": string, "evidence": {"type": "array", "items": string}}, ["key", "title", "content"]),
             _tool("ren.persona.opinion.resolve", "Resolve Ren's view on a topic. Returns an existing durable stance, adopts a matching cited Research finding, or queues a dedicated public-web research mission when no supported opinion exists.", {"query": string}, ["query"]),
+            _tool("ren.mcp.health", "Verify every agent's advertised MCP catalog, handler mapping, XiaoZhi payload pages, live connection state, and recent tool failures.", {}),
             _tool("ren.runtime.performance", "Read measured local tool latency percentiles, recent calls, and context-cache health.", {}),
             _tool("ren.memory.context", "Recall a bounded, ranked packet from profile, knowledge, episode, procedure, and commitment views across short, medium, and long retention.", {"query": string, "limit": {"type": "integer", "minimum": 1, "maximum": 12}, "max_chars": {"type": "integer", "minimum": 2000, "maximum": 30000}}, ["query"]),
             _tool("ren.memory.propose", "Save or reinforce a justified structured memory. Give stable facts a subject and memory_key; a new value in the same slot safely supersedes the old version without deletion.", {"kind": {"type": "string", "enum": [kind.value for kind in MemoryKind]}, "tier": {"type": "string", "enum": [tier.value for tier in MemoryTier]}, "title": string, "content": string, "subject": string, "memory_key": string, "replaces_memory_id": string, "evidence": {"type": "array", "items": string}, "source_urls": {"type": "array", "items": string}, "confidence": {"type": "number", "minimum": 0, "maximum": 1}, "importance": {"type": "number", "minimum": 0, "maximum": 1}, "sensitivity": {"type": "integer", "minimum": 0, "maximum": 3}, "tags": {"type": "array", "items": string}, "confirmed": {"type": "boolean"}}, ["kind", "title", "content"]),
@@ -2455,7 +2774,8 @@ class RenToolRouter:
             _tool("ren.timer.list", "List active timers, or include recent finished and cancelled timers.", {"include_inactive": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}),
             _tool("ren.timer.cancel", "Cancel an active local timer by identifier.", {"timer_id": string}, ["timer_id"]),
             _tool("ren.telegram.status", "Read Telegram notification setup and pairing status without exposing the bot token or chat identifier.", {}),
-            _tool("ren.telegram.send", "Send a concise user-requested message to the securely paired Telegram chat.", {"job_id": job_id, "text": {"type": "string", "minLength": 1, "maxLength": 4096}}, ["text"]),
+            _tool("ren.telegram.send", "Send a concise text or voice message only after the user explicitly asks for delivery to their phone. Never use for connection, retry, heartbeat, delegation, or routine status.", {"job_id": job_id, "text": {"type": "string", "minLength": 1, "maxLength": 4096}, "voice_note": {"type": "boolean", "default": False}, "user_requested": {"type": "boolean", "description": "Must be true and must reflect an explicit user request."}}, ["text", "user_requested"]),
+            _tool("ren.telegram.reply", "Complete an authenticated Telegram turn. Always use the exact supplied request_id. Set voice_note only when the user requested a voice response.", {"job_id": job_id, "request_id": {"type": "string", "minLength": 8, "maxLength": 80}, "text": {"type": "string", "minLength": 1, "maxLength": 4096}, "voice_note": {"type": "boolean", "default": False}}, ["request_id", "text"]),
             _tool("ren.jobs.delegate", "Create an asynchronous Operator job. For workspace artifacts, declare success_checks with the expected relative path and content; Core reads the artifact before accepting completion. Set allow_user_browser_control=true only for an explicit personal-tab request.", {"goal": string, "constraints": {"type": "array", "items": string}, "priority": {"type": "integer", "minimum": 0, "maximum": 100}, "allow_user_browser_control": {"type": "boolean", "default": False}, "context": {"type": "object"}, "success_checks": {"type": "array", "maxItems": 16, "items": WorkspaceSuccessCheck.model_json_schema()}}, ["goal"]),
             _tool("ren.jobs.status", "Get current background job progress.", {"job_id": job_id}, ["job_id"]),
             _tool("ren.jobs.latest", "Get the most recently finished background job, including its exact result or error.", {}),

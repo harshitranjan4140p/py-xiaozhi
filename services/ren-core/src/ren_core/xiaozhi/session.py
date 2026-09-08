@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
@@ -54,7 +55,10 @@ ROLE_INSTRUCTIONS = {
         "provider is Ren's always-on local awareness of the active app, window, and "
         "focused control. Use it when relevant, but never treat it as user intent. "
         "When asked for your view and the persona block has no topical stance, call "
-        "ren.persona.opinion.resolve; admit uncertainty while research is pending."
+        "ren.persona.opinion.resolve; admit uncertainty while research is pending. "
+        "For a user action, call the exact tool immediately instead of describing how. "
+        "If a tool reports invalid arguments, correct them and retry once. Delegate only "
+        "work that is genuinely long-running; remain available while it runs."
     ),
     AgentRole.OPERATOR: (
         "Ren's local memory is authoritative and is never sent to you automatically. "
@@ -108,18 +112,22 @@ class XiaoZhiSession:
         self.stt_messages = 0
         self.ignored_stt_messages = 0
         self.mcp_tool_calls = 0
+        self.mcp_tool_failures = 0
         self.last_stt_text = ""
         self.last_tool_name = ""
+        self.last_tool_error = ""
         self.last_asr_language = ""
         self.last_asr_confidence: float | None = None
         self.last_asr_latency_ms: float | None = None
         self._resume_after_response = False
         self._wake_authorized = not self.wake_words
+        self._response_authorized = False
         self._suppress_response = False
         self._receive_task: asyncio.Task[None] | None = None
         self._watchdog_task: asyncio.Task[None] | None = None
         self._tool_tasks: set[asyncio.Task[None]] = set()
         self._tool_lock = asyncio.Lock()
+        self._mcp_tool_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._send_lock = asyncio.Lock()
         self._listen_started_at = 0.0
         self._local_wake_word = ""
@@ -196,6 +204,7 @@ class XiaoZhiSession:
         self.speaking = False
         self.continuous_listening = False
         self._resume_after_response = False
+        self._response_authorized = False
         if self._watchdog_task is not None:
             self._watchdog_task.cancel()
             await asyncio.gather(self._watchdog_task, return_exceptions=True)
@@ -221,6 +230,7 @@ class XiaoZhiSession:
         self.continuous_listening = continuous
         self._resume_after_response = False
         self._wake_authorized = not self.wake_words
+        self._response_authorized = False
         self._suppress_response = False
         await self._send_listen_start()
         self.listening = True
@@ -240,6 +250,7 @@ class XiaoZhiSession:
     async def stop_listening(self) -> None:
         self.continuous_listening = False
         self._resume_after_response = False
+        self._response_authorized = False
         await self._send_json(
             {"session_id": self.session_id, "type": "listen", "state": "stop"}
         )
@@ -279,6 +290,7 @@ class XiaoZhiSession:
             }
         )
         self.speaking = False
+        self._response_authorized = False
         await self.on_json(
             self.role,
             {"type": "tts", "state": "stop", "reason": reason, "_interrupted": True},
@@ -299,6 +311,7 @@ class XiaoZhiSession:
         # Text probes are trusted local system turns (timers, alerts, completed
         # jobs), so they intentionally bypass the spoken wake-word gate.
         self._wake_authorized = True
+        self._response_authorized = True
         self._suppress_response = False
         await self._send_json(
             {
@@ -399,6 +412,14 @@ class XiaoZhiSession:
                             name=f"context-prefetch-{self.role.value}",
                         )
                 await self._handle_conversation_event(message)
+                if (
+                    message.get("type") == "tts"
+                    and message.get("state") in ("start", "sentence_start")
+                    and self._suppress_response
+                ):
+                    # Do not let a rejected cloud reply put Shell into its
+                    # speaking state after the synthetic stop above.
+                    continue
                 if message.get("type") == "mcp":
                     payload = message.get("payload") or {}
                     if payload.get("method") == "tools/call":
@@ -502,14 +523,17 @@ class XiaoZhiSession:
             await self.interrupt_speaking("empty_transcript")
             return False
         if not self.wake_words:
+            self._response_authorized = True
             self._suppress_response = False
             return True
         self._wake_authorized = self._wake_authorized or self._has_wake_word(self.last_stt_text)
         if self._wake_authorized:
+            self._response_authorized = True
             self._suppress_response = False
             await self._record_speech_metric(True, self.last_stt_text != raw_text)
             return True
         self.ignored_stt_messages += 1
+        self._response_authorized = False
         await self._record_speech_metric(False, self.last_stt_text != raw_text)
         self._suppress_response = True
         await self.interrupt_speaking("wake_word_not_detected")
@@ -537,6 +561,17 @@ class XiaoZhiSession:
             return
         state = message.get("state")
         if state in ("start", "sentence_start"):
+            if not self._response_authorized:
+                # Continuous listening authorizes capture, not a reply. Some
+                # cloud sessions emit a speculative farewell when silence ends;
+                # require an accepted transcript (or trusted local text probe)
+                # before any TTS is allowed to reach the user.
+                already_suppressed = self._suppress_response
+                self._suppress_response = True
+                self.speaking = False
+                if not already_suppressed:
+                    await self.interrupt_speaking("no_user_turn")
+                return
             if self.wake_words and not self._wake_authorized:
                 self._suppress_response = True
                 self.speaking = False
@@ -556,6 +591,7 @@ class XiaoZhiSession:
         elif state == "stop":
             self.speaking = False
             self._suppress_response = False
+            self._response_authorized = False
             self._wake_authorized = not self.wake_words
             self._local_wake_word = ""
             if not self.continuous_listening:
@@ -625,6 +661,12 @@ class XiaoZhiSession:
         request_id = payload.get("id")
         if request_id is None:
             return
+        if payload.get("jsonrpc") != "2.0":
+            await self._send_mcp({
+                "jsonrpc": "2.0", "id": request_id,
+                "error": {"code": -32600, "message": "Invalid JSON-RPC request"},
+            })
+            return
         try:
             if method == "initialize":
                 params = payload.get("params") or {}
@@ -650,16 +692,73 @@ class XiaoZhiSession:
                         )
                     )
             elif method == "tools/list":
-                result = {"tools": await self.tools.list_tools(self.role)}
+                params = payload.get("params") or {}
+                if not isinstance(params, dict):
+                    raise ValueError("tools/list params must be an object")
+                result = self._paginate_tools(
+                    await self.tools.list_tools(self.role),
+                    str(params.get("cursor") or ""),
+                )
             elif method == "tools/call":
                 params = payload.get("params") or {}
+                if not isinstance(params, dict):
+                    raise ValueError("tools/call params must be an object")
+                tool_name = params.get("name")
+                arguments = params.get("arguments") or {}
+                if not isinstance(tool_name, str) or not tool_name:
+                    raise ValueError("tools/call requires a tool name")
+                if not isinstance(arguments, dict):
+                    raise ValueError("tools/call arguments must be an object")
+                cache_key = json.dumps(
+                    {"id": request_id, "name": tool_name, "arguments": arguments},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+                cached = self._mcp_tool_cache.get(cache_key)
+                if cached is not None:
+                    self._mcp_tool_cache.move_to_end(cache_key)
+                    await self._send_mcp(
+                        {"jsonrpc": "2.0", "id": request_id, "result": cached}
+                    )
+                    return
                 self.mcp_tool_calls += 1
-                self.last_tool_name = str(params.get("name") or "")
+                self.last_tool_name = tool_name
                 result = await self.tools.call_tool(
                     self.role,
-                    str(params.get("name") or ""),
-                    params.get("arguments") or {},
+                    tool_name,
+                    arguments,
                 )
+                self.last_tool_error = ""
+                if result.get("isError"):
+                    self.mcp_tool_failures += 1
+                    content = result.get("content") or []
+                    if content and isinstance(content[0], dict):
+                        self.last_tool_error = str(content[0].get("text") or "")[:300]
+                    detail = self.last_tool_error
+                    try:
+                        decoded = json.loads(detail)
+                        if isinstance(decoded, dict) and decoded.get("error"):
+                            detail = str(decoded["error"])
+                    except (TypeError, ValueError):
+                        pass
+                    self.last_tool_error = detail[:300]
+                    protocol_code = None
+                    if detail.startswith("Invalid arguments for "):
+                        protocol_code = -32602
+                    elif detail.startswith("Tool is unavailable to "):
+                        protocol_code = -32601
+                    if protocol_code is not None:
+                        await self._send_mcp({
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "error": {"code": protocol_code, "message": detail},
+                        })
+                        return
+                self._mcp_tool_cache[cache_key] = result
+                self._mcp_tool_cache.move_to_end(cache_key)
+                while len(self._mcp_tool_cache) > 128:
+                    self._mcp_tool_cache.popitem(last=False)
             else:
                 await self._send_mcp(
                     {
@@ -672,7 +771,19 @@ class XiaoZhiSession:
             await self._send_mcp(
                 {"jsonrpc": "2.0", "id": request_id, "result": result}
             )
+        except ValueError as exc:
+            self.mcp_tool_failures += 1
+            self.last_tool_error = str(exc)[:300]
+            await self._send_mcp(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "error": {"code": -32602, "message": str(exc)},
+                }
+            )
         except Exception as exc:
+            self.mcp_tool_failures += 1
+            self.last_tool_error = str(exc)[:300]
             await self._send_mcp(
                 {
                     "jsonrpc": "2.0",
@@ -680,6 +791,36 @@ class XiaoZhiSession:
                     "error": {"code": -32000, "message": str(exc)},
                 }
             )
+
+    @staticmethod
+    def _paginate_tools(
+        tools: list[dict[str, Any]], cursor: str, *, max_payload_bytes: int = 7200
+    ) -> dict[str, Any]:
+        """Build XiaoZhi-compatible MCP pages below its 8 KB payload ceiling."""
+
+        start = 0
+        if cursor:
+            matches = [
+                index for index, tool in enumerate(tools)
+                if str(tool.get("name") or "") == cursor
+            ]
+            if not matches:
+                raise ValueError("Unknown tools/list cursor")
+            start = matches[0]
+        page: list[dict[str, Any]] = []
+        next_cursor = ""
+        for index in range(start, len(tools)):
+            candidate = page + [tools[index]]
+            body = {"tools": candidate}
+            encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+            if page and len(encoded.encode("utf-8")) > max_payload_bytes:
+                next_cursor = str(tools[index].get("name") or "")
+                break
+            page = candidate
+        result: dict[str, Any] = {"tools": page}
+        if next_cursor:
+            result["nextCursor"] = next_cursor
+        return result
 
     async def _send_mcp(self, payload: dict[str, Any]) -> None:
         await self._send_json(

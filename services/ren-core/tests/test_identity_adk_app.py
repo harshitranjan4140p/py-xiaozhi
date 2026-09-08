@@ -52,6 +52,12 @@ def test_health_endpoint_without_external_pairing(tmp_path: Path) -> None:
         assert research.json()["topics"] == 2
         topics = client.get("/api/v1/research/topics")
         assert len(topics.json()) == 2
+        mcp = client.get("/api/v1/mcp/health")
+        assert mcp.status_code == 200
+        assert mcp.json()["contract_healthy"] is True
+        assert set(mcp.json()["roles"]) == {
+            "presence", "operator", "memory", "research"
+        }
 
 
 def test_adult_mode_api_is_local_and_conversation_only(tmp_path: Path) -> None:

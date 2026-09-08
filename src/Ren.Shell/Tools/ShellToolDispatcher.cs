@@ -57,6 +57,8 @@ public sealed class ShellToolDispatcher
                 "ren.workspace.present" => await Task.Run(() => PresentWorkspaceArtifact(Text(arguments, "path"))),
                 "ren.audio.inject" => await MachineSpeechBridge.InjectAsync(
                     CoreBaseUri(), Text(arguments, "role"), Text(arguments, "text")),
+                "ren.audio.render_voice" => await MachineSpeechBridge.RenderVoiceAsync(
+                    Text(arguments, "text"), Text(arguments, "output_path")),
                 "ren.avatar.move" => await Companion().MoveToAsync(
                     Number(arguments, "x"), Number(arguments, "y"),
                     Number(arguments, "duration_seconds", 0.45), Text(arguments, "message")),

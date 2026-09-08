@@ -110,6 +110,27 @@ so that speech cannot delay Operator's MCP completion response. Memory receives
 completed Presence exchanges and terminal Operator outcomes through a durable
 at-least-once inbox, not through agent-to-agent chat.
 
+Telegram uses the same reliability rule. Core stores each authenticated inbound
+turn in `telegram_turns`, acknowledges activity with Telegram's typing state, and
+dispatches it without blocking long polling. Presence must complete the exact
+request through `ren.telegram.reply`; Core retries uncompleted turns and emits a
+bounded recovery reply after the final attempt. Completed Telegram exchanges feed
+the normal Memory curator. This local request ledger is the orchestrator for the
+transport—adding another conversational Orchestrator model would add latency and
+another failure point without improving ownership of state.
+
+MCP discovery follows XiaoZhi's cursor pagination and keeps each tool-list page
+below its 8 KB payload ceiling. Essential context, action, delegation, timer, and
+phone tools are listed first; the remaining capabilities follow on later pages.
+Arguments are validated before execution, exact repeated request IDs reuse their
+cached result to prevent duplicate side effects, and every completed or failed
+tool invocation writes a redacted local diagnostic event. `ren.mcp.health` and
+`GET /api/v1/mcp/health` validate every role's advertised schemas and handler
+mapping, replay the real XiaoZhi pagination algorithm against the 8 KB ceiling,
+and combine that contract result with live connection, readiness, call, and
+failure counters. An agent that is paired and requested online but has not
+finished MCP initialization is reported as degraded instead of silently idle.
+
 Research has its own at-least-once mission queue and public-read-only tool set.
 In continuous mode, completing one mission starts the next after only a short
 technical handoff; there is no timer interval or daily research quota. The local

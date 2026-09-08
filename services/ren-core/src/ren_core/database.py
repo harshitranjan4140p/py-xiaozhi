@@ -97,6 +97,24 @@ class Database:
                 CREATE INDEX IF NOT EXISTS timers_active_due
                 ON timers(state, due_at);
 
+                CREATE TABLE IF NOT EXISTS telegram_turns (
+                    id TEXT PRIMARY KEY,
+                    chat_id TEXT NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    user_text TEXT NOT NULL,
+                    reply_text TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL DEFAULT 'pending',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    UNIQUE(chat_id, message_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS telegram_turns_state_created
+                ON telegram_turns(state, created_at);
+
                 CREATE TABLE IF NOT EXISTS memories (
                     id TEXT PRIMARY KEY,
                     kind TEXT NOT NULL,

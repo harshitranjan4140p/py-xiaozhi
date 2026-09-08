@@ -100,6 +100,7 @@ class PermissionEngine:
         "ren.gmail.send",
         "ren.whatsapp.send",
         "ren.telegram.send",
+        "ren.telegram.reply",
         "ren.skill.",
     )
     EXTERNAL_TOOLS = {

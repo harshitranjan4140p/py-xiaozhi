@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -149,6 +150,8 @@ class Runtime:
             lambda: {role.value: self.xiaozhi.status(role) for role in AgentRole}
         )
         self.telegram.set_inbound_handler(self.xiaozhi.notify_external_message)
+        self.telegram.set_exchange_handler(self._record_telegram_exchange)
+        self.telegram.set_voice_renderer(self._render_telegram_voice)
         self.xiaozhi.set_conversation_observer(self._record_conversation_event)
         self.ambient = AmbientObserver(
             self.events,
@@ -241,14 +244,47 @@ class Runtime:
                 job.id,
                 {"event": f"job_{job.state.value}", "error": str(exc)},
             )
-        await asyncio.gather(
-            self.xiaozhi.notify_job_result(job),
-            self.telegram.send_message(
-                f"Ren background work {job.state.value}: {job.goal}\n"
-                f"{job.progress or job.error or 'Open Ren for the full result.'}"
-            ),
-            return_exceptions=True,
+        notifications: list[Any] = [self.xiaozhi.notify_job_result(job)]
+        if (
+            self.settings.telegram.notify_requested_jobs
+            and str(job.source).casefold() in {"presence", "telegram"}
+        ):
+            notifications.append(
+                self.telegram.send_message(
+                    f"Ren background work {job.state.value}: {job.goal}\n"
+                    f"{job.progress or job.error or 'Open Ren for the full result.'}",
+                    kind="requested_job",
+                )
+            )
+        await asyncio.gather(*notifications, return_exceptions=True)
+
+    async def _record_telegram_exchange(self, user_text: str, reply_text: str) -> None:
+        exchange = await self.memory.record_exchange(
+            user_text, reply_text, source="telegram:presence"
         )
+        await self.curator.enqueue(
+            exchange, event_type="presence_exchange", source_role="presence"
+        )
+        await self.persona.apply_event("conversation")
+
+    async def _render_telegram_voice(self, text: str) -> tuple[bytes, str]:
+        output = (self.settings.data_dir / "tmp" / f"telegram-voice-{uuid4()}.mp3").resolve()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        result = await self.events.request_shell(
+            "ren.audio.render_voice",
+            {"text": text[:1000], "output_path": str(output)},
+            timeout=45,
+        )
+        if not result.get("ok"):
+            raise RuntimeError(str(result.get("error") or "Voice rendering failed"))
+        path = Path(str(result.get("path") or "")).resolve()
+        allowed = (self.settings.data_dir / "tmp").resolve()
+        if path.parent != allowed or not path.is_file():
+            raise RuntimeError("Voice renderer returned an invalid path")
+        try:
+            return await asyncio.to_thread(path.read_bytes), path.name
+        finally:
+            path.unlink(missing_ok=True)
 
     async def _notify_timer(self, timer: Any) -> None:
         try:
@@ -260,11 +296,14 @@ class Runtime:
                 str(getattr(timer, "id", None)),
                 {"event": "timer_fired", "error": str(exc)},
             )
-        await asyncio.gather(
-            self.xiaozhi.notify_timer(timer),
-            self.telegram.send_message(f"Timer finished: {timer.label}"),
-            return_exceptions=True,
-        )
+        notifications: list[Any] = [self.xiaozhi.notify_timer(timer)]
+        if self.settings.telegram.notify_timers:
+            notifications.append(
+                self.telegram.send_message(
+                    f"Timer finished: {timer.label}", kind="timer"
+                )
+            )
+        await asyncio.gather(*notifications, return_exceptions=True)
 
     async def _notify_research_finding(self, finding: dict[str, Any]) -> bool:
         try:
@@ -276,15 +315,20 @@ class Runtime:
                 str(finding.get("id")),
                 {"event": "research_finding", "error": str(exc)},
             )
-        delivered = await asyncio.gather(
-            self.xiaozhi.notify_research_finding(finding),
-            self.telegram.send_message(
-                "Ren Research: "
-                f"{finding.get('title', 'New finding')}\n"
-                f"{finding.get('why_it_matters') or finding.get('summary') or ''}"
-            ),
-            return_exceptions=True,
-        )
+        notifications: list[Any] = [self.xiaozhi.notify_research_finding(finding)]
+        if (
+            self.settings.telegram.notify_important_research
+            and finding.get("notification_reason") == "opinion-gap"
+        ):
+            notifications.append(
+                self.telegram.send_message(
+                    "Ren Research: "
+                    f"{finding.get('title', 'New finding')}\n"
+                    f"{finding.get('why_it_matters') or finding.get('summary') or ''}",
+                    kind="important_research",
+                )
+            )
+        delivered = await asyncio.gather(*notifications, return_exceptions=True)
         return any(result is True for result in delivered)
 
     async def start(self) -> None:
@@ -582,6 +626,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/v1/agents")
     async def agents() -> list[dict[str, Any]]:
         return [runtime.xiaozhi.status(role) for role in AgentRole]
+
+    @app.get("/api/v1/mcp/health")
+    async def mcp_health() -> dict[str, Any]:
+        return await runtime.tools.mcp_health()
 
     @app.get("/api/v1/preferences")
     async def preferences() -> dict[str, Any]:

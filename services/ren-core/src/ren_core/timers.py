@@ -28,8 +28,12 @@ class TimerService:
         self._notifier = notifier
 
     async def start(self) -> None:
+        if self._worker_task is not None and not self._worker_task.done():
+            return
         self._stopping = False
-        self._worker_task = asyncio.create_task(self._worker(), name="ren-timers")
+        self._worker_task = asyncio.create_task(
+            self._supervise_worker(), name="ren-timers"
+        )
         self._wake.set()
 
     async def stop(self) -> None:
@@ -132,6 +136,25 @@ class TimerService:
                 await asyncio.wait_for(self._wake.wait(), timeout=delay)
             except TimeoutError:
                 pass
+
+    async def _supervise_worker(self) -> None:
+        backoff = 1.0
+        while not self._stopping:
+            try:
+                await self._worker()
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                try:
+                    await self.db.audit(
+                        "runtime", "background.worker_restarted", "timers",
+                        {"error": type(exc).__name__},
+                    )
+                except Exception:
+                    pass
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 30.0)
 
     async def _fire_due(self) -> None:
         now = datetime.now(UTC)

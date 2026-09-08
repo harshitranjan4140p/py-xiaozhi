@@ -21,6 +21,7 @@ from ren_core.permissions import PermissionEngine
 from ren_core.memory import MemoryStore
 from ren_core.tools import RenToolRouter
 from ren_core.timers import TimerService
+from ren_core.xiaozhi.session import XiaoZhiSession
 
 
 @pytest.mark.asyncio
@@ -712,4 +713,101 @@ async def test_screen_analysis_defaults_to_complete_virtual_desktop(tmp_path: Pa
     result = await router._screen_analyze(AgentRole.PRESENCE, {"question": "What is visible?"})
     assert events.calls[0] == ("ren.screen.capture", {"display": "virtual"})
     assert result["capture"]["monitor_count"] == 2
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_mcp_router_validates_arguments_and_audits_failures(tmp_path: Path) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    events = EventHub()
+    router = RenToolRouter(
+        JobDirector(database, events),
+        MemoryStore(database),
+        TimerService(database, events),
+        events,
+        PermissionEngine(PermissionSettings()),
+        tmp_path / "browser-profile",
+    )
+    result = await router.call_tool(
+        AgentRole.PRESENCE,
+        "ren.timer.set",
+        {"duration_seconds": 0, "unexpected": True},
+    )
+    assert result["isError"] is True
+    assert "Invalid arguments" in result["content"][0]["text"]
+    audit = await database.fetch_one(
+        "SELECT action, subject, detail_json FROM audit_log ORDER BY id DESC LIMIT 1"
+    )
+    assert audit is not None
+    assert audit["action"] == "mcp.tool_failed"
+    assert audit["subject"] == "ren.timer.set"
+    assert "duration_seconds" in json.loads(audit["detail_json"])["argument_keys"]
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_correlated_telegram_reply_does_not_require_full_control(
+    tmp_path: Path,
+) -> None:
+    class FakeTelegram:
+        async def reply_to_turn(
+            self, request_id: str, text: str, *, voice_note: bool = False
+        ) -> bool:
+            return request_id == "request-123" and text == "Hello from Ren"
+
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    events = EventHub()
+    router = RenToolRouter(
+        JobDirector(database, events),
+        MemoryStore(database),
+        TimerService(database, events),
+        events,
+        PermissionEngine(PermissionSettings(full_control=False)),
+        tmp_path / "browser-profile",
+        telegram=FakeTelegram(),  # type: ignore[arg-type]
+    )
+    result = await router.call_tool(
+        AgentRole.PRESENCE,
+        "ren.telegram.reply",
+        {"request_id": "request-123", "text": "Hello from Ren"},
+    )
+    assert result["isError"] is False
+    assert json.loads(result["content"][0]["text"])["sent"] is True
+    await router.close()
+
+
+@pytest.mark.asyncio
+async def test_real_full_control_catalog_fits_xiaozhi_mcp_pages(
+    tmp_path: Path,
+) -> None:
+    database = Database(tmp_path / "ren.db")
+    await database.initialize()
+    events = EventHub()
+    router = RenToolRouter(
+        JobDirector(database, events),
+        MemoryStore(database),
+        TimerService(database, events),
+        events,
+        PermissionEngine(PermissionSettings(full_control=True)),
+        tmp_path / "browser-profile",
+    )
+    tools = await router.list_tools(AgentRole.PRESENCE)
+    cursor = ""
+    discovered: list[str] = []
+    while True:
+        page = XiaoZhiSession._paginate_tools(tools, cursor)
+        envelope = {
+            "session_id": "test",
+            "type": "mcp",
+            "payload": {"jsonrpc": "2.0", "id": 1, "result": page},
+        }
+        assert len(json.dumps(envelope).encode("utf-8")) < 8000
+        discovered.extend(tool["name"] for tool in page["tools"])
+        cursor = str(page.get("nextCursor") or "")
+        if not cursor:
+            break
+    assert discovered == [tool["name"] for tool in tools]
+    assert discovered[0] == "ren.context.query"
     await router.close()

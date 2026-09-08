@@ -69,6 +69,39 @@ public static class MachineSpeechBridge
         };
     }
 
+    public static async Task<object> RenderVoiceAsync(string text, string outputPath)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text.Length > 1000)
+            throw new InvalidOperationException("Voice message text must be between 1 and 1000 characters");
+        if (string.IsNullOrWhiteSpace(outputPath)
+            || !Path.GetExtension(outputPath).Equals(".mp3", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Voice message output must be an MP3 path");
+
+        var fullPath = Path.GetFullPath(outputPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        var wavePath = Path.ChangeExtension(fullPath, ".wav");
+        try
+        {
+            var samples = await Task.Run(() => Synthesize(text));
+            await Task.Run(() =>
+            {
+                using (var writer = new WaveFileWriter(wavePath, new WaveFormat(SampleRate, 16, 1)))
+                {
+                    var pcm = new byte[samples.Length * sizeof(short)];
+                    Buffer.BlockCopy(samples, 0, pcm, 0, pcm.Length);
+                    writer.Write(pcm, 0, pcm.Length);
+                }
+                using var reader = new WaveFileReader(wavePath);
+                MediaFoundationEncoder.EncodeToMp3(reader, fullPath, 48000);
+            });
+            return new { ok = true, path = fullPath };
+        }
+        finally
+        {
+            try { File.Delete(wavePath); } catch { }
+        }
+    }
+
     public static short[] Synthesize(string text)
     {
         using var wave = new MemoryStream();

@@ -62,6 +62,11 @@ silent = true
 enabled = true
 poll_timeout_seconds = 25
 forward_messages_to_presence = true
+# Quiet by design: phone replies, requested work, timers, and explicitly important
+# research may be delivered. Connection/retry chatter is never sent.
+notify_timers = true
+notify_requested_jobs = true
+notify_important_research = true
 
 [research]
 # Research runs an uninterrupted one-mission-after-another chain while Ren Core,

@@ -120,6 +120,9 @@ class TelegramSettings:
     chat_id_file: str = ""
     poll_timeout_seconds: int = 25
     forward_messages_to_presence: bool = True
+    notify_timers: bool = True
+    notify_requested_jobs: bool = True
+    notify_important_research: bool = True
 
 
 @dataclass(slots=True)
@@ -433,6 +436,20 @@ def load_settings(path: Path | None = None) -> Settings:
                 telegram.get(
                     "forward_messages_to_presence",
                     settings.telegram.forward_messages_to_presence,
+                )
+            ),
+            notify_timers=bool(
+                telegram.get("notify_timers", settings.telegram.notify_timers)
+            ),
+            notify_requested_jobs=bool(
+                telegram.get(
+                    "notify_requested_jobs", settings.telegram.notify_requested_jobs
+                )
+            ),
+            notify_important_research=bool(
+                telegram.get(
+                    "notify_important_research",
+                    settings.telegram.notify_important_research,
                 )
             ),
         )

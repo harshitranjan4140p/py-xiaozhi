@@ -121,10 +121,15 @@ class JobDirector:
         )
 
     async def start(self) -> None:
+        if self._worker_task is not None and not self._worker_task.done():
+            return
         self._stopping = False
-        self._worker_task = asyncio.create_task(self._worker(), name="ren-job-director")
+        self._worker_task = asyncio.create_task(
+            self._supervise("job-director", self._worker), name="ren-job-director"
+        )
         self._lease_task = asyncio.create_task(
-            self._lease_watchdog(), name="ren-operator-lease"
+            self._supervise("operator-lease", self._lease_watchdog),
+            name="ren-operator-lease",
         )
         self._wake.set()
 
@@ -818,6 +823,27 @@ class JobDirector:
                     self._claim_watchdogs.add(watchdog)
                     watchdog.add_done_callback(self._claim_watchdogs.discard)
                     break
+
+    async def _supervise(
+        self, name: str, worker: Callable[[], Awaitable[None]]
+    ) -> None:
+        backoff = 1.0
+        while not self._stopping:
+            try:
+                await worker()
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                try:
+                    await self.db.audit(
+                        "runtime", "background.worker_restarted", name,
+                        {"error": type(exc).__name__},
+                    )
+                except Exception:
+                    pass
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 30.0)
 
     async def _lease_watchdog(self) -> None:
         while not self._stopping:

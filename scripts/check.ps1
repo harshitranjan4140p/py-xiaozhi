@@ -29,6 +29,7 @@ if (Test-Path -LiteralPath $LocalDotnet) {
 $GitCmd = Join-Path $RenRoot ".tools\git\cmd"
 if (Test-Path -LiteralPath $GitCmd) { $env:PATH = "$GitCmd;$env:PATH" }
 $PytestCache = Join-Path $BuildTemp "pytest-cache"
+$PytestBaseTemp = Join-Path $BuildTemp "pytest-$PID"
 
 # Role introductions must always stay under 1500 tokens
 # (conservative estimate: 4 characters per token).
@@ -42,7 +43,7 @@ Get-ChildItem (Join-Path $RenRoot "config\personas") -Filter "*.md" | ForEach-Ob
 
 & $VenvPython -m compileall -q (Join-Path $RenRoot "services\ren-core\src")
 if ($LASTEXITCODE -ne 0) { throw "compileall failed (exit $LASTEXITCODE)" }
-& $VenvPython -m pytest (Join-Path $RenRoot "services\ren-core\tests") -q -o "cache_dir=$PytestCache"
+& $VenvPython -m pytest (Join-Path $RenRoot "services\ren-core\tests") -q --basetemp $PytestBaseTemp -o "cache_dir=$PytestCache"
 if ($LASTEXITCODE -ne 0) { throw "pytest failed (exit $LASTEXITCODE)" }
 & $Dotnet build (Join-Path $RenRoot "Ren.slnx") -c Release
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed (exit $LASTEXITCODE)" }

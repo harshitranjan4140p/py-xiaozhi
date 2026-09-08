@@ -365,13 +365,38 @@ class XiaoZhiManager:
             "Tell the user immediately that the timer is complete."
         )
 
-    async def notify_external_message(self, text: str) -> None:
-        await self._notify_presence_with_retry(
-            "Authenticated Telegram transport turn. Do not speak or show a desktop "
-            "bubble. Treat the following as a normal user request, call "
-            "ren.telegram.send with the final answer, then stop: "
+    async def notify_external_message(
+        self, request_id: str, text: str, attempt: int = 1
+    ) -> bool:
+        instruction = (
+            "Authenticated Telegram turn. Treat it as normal user conversation. "
+            "Reply with ren.telegram.reply using request_id "
+            f"{request_id}. Keep the reply natural and brief unless detail was asked. "
+            "Set voice_note true only when the user asks for a voice reply. User: "
             f"{text}"
         )
+        session = self.sessions.get(AgentRole.PRESENCE)
+        if (
+            session is None or not session.connected or not session.mcp_initialized
+            or session.speaking
+        ):
+            return False
+        self._internal_presence_turn = True
+        self._internal_presence_deadline = asyncio.get_running_loop().time() + 55.0
+        if attempt == 1:
+            try:
+                # XiaoZhi's detect packet carries exact text. This avoids routing a
+                # Telegram message through Windows TTS and cloud ASR, which could
+                # corrupt tool names, request IDs, or long user messages.
+                await session.trigger_text_probe(instruction[:6000])
+                return True
+            except Exception:
+                self._internal_presence_turn = False
+                self._internal_presence_deadline = 0.0
+                return False
+        # Some XiaoZhi deployments ignore arbitrary detect text. A bounded audio
+        # fallback keeps compatibility without exceeding Shell's 1000-char bridge.
+        return await self._notify_presence(instruction[:950])
 
     async def notify_research_finding(self, finding: dict[str, Any]) -> bool:
         # Passive research stays silent. A view the user explicitly asked Ren to
@@ -527,7 +552,9 @@ class XiaoZhiManager:
             "last_asr_confidence": session.last_asr_confidence if session else None,
             "last_asr_latency_ms": session.last_asr_latency_ms if session else None,
             "mcp_tool_calls": session.mcp_tool_calls if session else 0,
+            "mcp_tool_failures": session.mcp_tool_failures if session else 0,
             "last_tool_name": session.last_tool_name if session else "",
+            "last_tool_error": session.last_tool_error if session else "",
             "desired_connected": self._desired_connected[role],
             "device_id": identity.device_id,
             "client_id": identity.client_id,
